@@ -27,9 +27,20 @@ def payload():
     return {"company": COMPANY, "people": PEOPLE, "settings": SETTINGS, "today": TODAY, "verdicts": A.VERDICTS, "items": items, "evals": evals.run()}
 
 
+def tidy(x):
+    """Floats to 8 significant digits, so the page is byte-identical on every platform's maths library."""
+    if isinstance(x, float):
+        return float(f"{x:.8g}")
+    if isinstance(x, dict):
+        return {k: tidy(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [tidy(v) for v in x]
+    return x
+
+
 def build(out=ROOT / "site" / "index.html"):
     html = (WEB / "index.html").read_text()
-    data = json.dumps(payload(), separators=(",", ":"), ensure_ascii=False, default=float).replace("</", "<\\/")
+    data = json.dumps(tidy(payload()), separators=(",", ":"), ensure_ascii=False, default=float).replace("</", "<\\/")
     for key, val in (("/*CSS*/", (WEB / "style.css").read_text()), ("/*DATA*/", "window.LIFT = " + data + ";"),
                      ("/*PLANNER*/", (WEB / "planner.js").read_text()), ("/*APP*/", (WEB / "app.js").read_text())):
         html = html.replace(key, val)
