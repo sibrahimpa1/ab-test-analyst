@@ -1,0 +1,17 @@
+{
+  "_about": "Decision memos Claude wrote from each analysis, replayed offline. Some contain mistakes on purpose; lift/memo.py must catch each one (see evals.py).",
+  "E-101": {"verdict": "ship", "headline": "Ship “Complete order”: more orders, nothing broken",
+    "body": "Changing the final button from “Pay now” to “Complete order” lifted conversion by +11.0% (from 3.14% to 3.42%, p = 0.001) over 28 days, with 84,480 users per variant. Revenue per visitor rose +6.8%. The traffic split was clean and the refund rate is not significantly worse. Recommend shipping to everyone."},
+  "E-102": {"verdict": "invalid", "headline": "Don't read the banner test: the traffic split is broken",
+    "body": "The banner variant received more users than control, so the split doesn't match the planned 50/50. A difference this size usually means extra traffic (often bots) reached one variant. The result can't be trusted either way; fix the assignment and run it again."},
+  "E-103": {"verdict": "ship", "headline": "Side-by-side pricing wins: ship it",
+    "body": "The new layout lifted conversion by +14.0% (p = 0.028) after 5 days. Revenue per visitor rose +9.7%. This is a strong early win and we should ship it now rather than wait."},
+  "E-104": {"verdict": "dont_ship", "headline": "The checklist's lift faded after the first week",
+    "body": "Over 28 days the checklist shows +7.9% conversion, but almost all of it came in the first week (+12.1%). After the first week the lift was +6.4% and its interval includes zero, which is what a novelty effect looks like. Don't ship as is; if we want to keep it, test a version that stays useful after the first visit."},
+  "E-105": {"verdict": "dont_ship", "headline": "Recommendations: more orders, but don't ship yet",
+    "body": "The widget lifted conversion by +10.3% (p < 0.001) and revenue per visitor by +10.5% over 28 days. Despite the clear lift, we recommend not shipping this version."},
+  "E-106": {"verdict": "ship", "headline": "Homepage hero: Summit is the winner",
+    "body": "Of the three new images, Summit performed best. We recommend making it the default hero image."},
+  "E-107": {"verdict": "running", "headline": "Autocomplete images: too early to call",
+    "body": "After 7 days the variant is at +9.9% (p = 0.069) with 21,047 users per variant of the 77,062 needed. That isn't enough to call. Let it run to the planned 21 days."}
+}
