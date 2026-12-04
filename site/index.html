@@ -382,8 +382,8 @@ if (typeof module !== "undefined") module.exports = LiftPlanner;
     var Y = function (v) { var t = Math.min(hi, Math.max(lo, tr(v))); return T + (H - T - B) * (1 - (t - lo) / (hi - lo)); };
     var s = '<svg viewBox="0 0 ' + W + " " + H + '" class="lc" role="img" aria-label="' + esc(o.aria || "") + '">';
     (o.ticks || []).forEach(function (t) { s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(t) + '" y2="' + Y(t) + '" class="grid"/><text x="' + (L - 6) + '" y="' + (Y(t) + 4) + '" text-anchor="end" class="ax">' + esc(o.fmtY ? o.fmtY(t) : t) + "</text>"; });
-    if (o.thresh) s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(o.thresh.v) + '" y2="' + Y(o.thresh.v) + '" class="th"/><text x="' + (L + 6) + '" y="' + (Y(o.thresh.v) + 13) + '" class="thl">' + esc(o.thresh.label) + "</text>";
-    (o.marks || []).forEach(function (m, k) { var right = X(m.x) > W - 110; s += '<line x1="' + X(m.x) + '" x2="' + X(m.x) + '" y1="' + T + '" y2="' + (H - B) + '" class="mk"/><text x="' + (X(m.x) + (right ? -4 : 4)) + '" y="' + (T + 10 + k * 14) + '"' + (right ? ' text-anchor="end"' : "") + ' class="mkl">' + esc(m.label) + "</text>"; });
+    if (o.thresh) s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(o.thresh.v) + '" y2="' + Y(o.thresh.v) + '" class="th"/><text x="' + (o.thresh.right ? W - R - 4 : L + 6) + '" y="' + (Y(o.thresh.v) + 13) + '"' + (o.thresh.right ? ' text-anchor="end"' : "") + ' class="thl">' + esc(o.thresh.label) + "</text>";
+    (o.marks || []).forEach(function (m, k) { var right = m.left || X(m.x) > W - 110; s += '<line x1="' + X(m.x) + '" x2="' + X(m.x) + '" y1="' + T + '" y2="' + (H - B) + '" class="mk"/><text x="' + (X(m.x) + (right ? -4 : 4)) + '" y="' + (o.marksBottom ? H - B - 8 - k * 14 : T + 10 + k * 14) + '"' + (right ? ' text-anchor="end"' : "") + ' class="mkl">' + esc(m.label) + "</text>"; });
     o.series.forEach(function (se) {
       var pts = se.vals.map(function (v, i) { return v == null ? null : X(i + (se.offset || 0)).toFixed(1) + "," + Y(v).toFixed(1); }).filter(Boolean);
       s += '<polyline points="' + pts.join(" ") + '" class="ln ' + se.cls + '"/>';
@@ -411,8 +411,8 @@ if (typeof module !== "undefined") module.exports = LiftPlanner;
     var restartAt = c8.findIndex(function (c, i) { return i > 0 && c.day < c8[i - 1].day; });
     h += '<div class="desk"><div class="figure"><div class="fh"><span class="kick">Cart · ' + e8.id + '</span><h2>' + esc(e8.name) + '</h2></div>' +
       lineChart({ w: 520, h: 210, n: c8.length, log: true, y: [1e-8, 1], ticks: [1, 1e-2, 1e-4, 1e-6, 1e-8], fmtY: function (t) { return t === 1 ? "1" : "1e" + Math.round(Math.log10(t)); },
-        series: [{ vals: c8.map(function (c) { return c.srm_p; }), cls: "s1" }], thresh: { v: 0.001, label: "alert below p 0.001" },
-        marks: [{ x: c8.findIndex(function (c) { return c.srm_p < 0.001; }), label: "alert, paused" }, { x: restartAt, label: "restarted" }], xl: function (i) { return dshort(c8[i].date); }, aria: "Traffic split p-value by day" }) +
+        series: [{ vals: c8.map(function (c) { return c.srm_p; }), cls: "s1" }], thresh: { v: 0.001, label: "alert below p 0.001", right: true }, marksBottom: true,
+        marks: [{ x: c8.findIndex(function (c) { return c.srm_p < 0.001; }), label: "alert, paused", left: true }, { x: restartAt, label: "restarted" }], xl: function (i) { return dshort(c8[i].date); }, aria: "Traffic split p-value by day" }) +
       '<p class="cap"><b>The split broke on 5 Dec.</b> ' + esc(srm.counts[0].toLocaleString("en-US")) + " users saw the control and " + esc(srm.counts[1].toLocaleString("en-US")) + " the variant, against an even plan. The sync on " + esc(srm.raised_at) + " raised the alert; " + who(e8.paused_by) + " paused it (Mei, the product manager, was refused). The cause: " + esc(srm.resolution.split(";")[0].toLowerCase()) + ". It restarted on " + esc(e8.restarted_at.replace(" 11:00", "")) + " with the " + e8.set_aside + " affected days set aside, and the split has held since.</p></div>";
     // E-109: guardrail
     var e9 = X["E-109"], c9 = e9.checks, d9 = dec["E-109"];
