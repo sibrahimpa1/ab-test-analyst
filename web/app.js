@@ -190,13 +190,94 @@
     $("#view").innerHTML = h;
   }
 
+  /* ------------------------------------------------------------ the service: monitoring and admin */
+  function lineChart(o) {
+    // o: {w, h, n, series:[{vals, cls, label}], y:[lo,hi], log, thresh:{v,label}, marks:[{x,label}], fmtY}
+    var W = o.w, H = o.h, L = 46, R = 12, T = 12, B = 26, n = o.n;
+    var X = function (i) { return L + (W - L - R) * (n > 1 ? i / (n - 1) : 0); };
+    var tr = function (v) { return o.log ? Math.log10(Math.max(v, 1e-12)) : v; };
+    var lo = tr(o.y[0]), hi = tr(o.y[1]);
+    var Y = function (v) { var t = Math.min(hi, Math.max(lo, tr(v))); return T + (H - T - B) * (1 - (t - lo) / (hi - lo)); };
+    var s = '<svg viewBox="0 0 ' + W + " " + H + '" class="lc" role="img" aria-label="' + esc(o.aria || "") + '">';
+    (o.ticks || []).forEach(function (t) { s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(t) + '" y2="' + Y(t) + '" class="grid"/><text x="' + (L - 6) + '" y="' + (Y(t) + 4) + '" text-anchor="end" class="ax">' + esc(o.fmtY ? o.fmtY(t) : t) + "</text>"; });
+    if (o.thresh) s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(o.thresh.v) + '" y2="' + Y(o.thresh.v) + '" class="th"/><text x="' + (L + 6) + '" y="' + (Y(o.thresh.v) + 13) + '" class="thl">' + esc(o.thresh.label) + "</text>";
+    (o.marks || []).forEach(function (m, k) { var right = X(m.x) > W - 110; s += '<line x1="' + X(m.x) + '" x2="' + X(m.x) + '" y1="' + T + '" y2="' + (H - B) + '" class="mk"/><text x="' + (X(m.x) + (right ? -4 : 4)) + '" y="' + (T + 10 + k * 14) + '"' + (right ? ' text-anchor="end"' : "") + ' class="mkl">' + esc(m.label) + "</text>"; });
+    o.series.forEach(function (se) {
+      var pts = se.vals.map(function (v, i) { return v == null ? null : X(i + (se.offset || 0)).toFixed(1) + "," + Y(v).toFixed(1); }).filter(Boolean);
+      s += '<polyline points="' + pts.join(" ") + '" class="ln ' + se.cls + '"/>';
+      se.vals.forEach(function (v, i) { if (v != null) s += '<circle cx="' + X(i + (se.offset || 0)).toFixed(1) + '" cy="' + Y(v).toFixed(1) + '" r="2.6" class="pt ' + se.cls + '"/>'; });
+    });
+    for (var i = 0; i < n; i += Math.max(1, Math.ceil(n / 8))) s += '<text x="' + X(i) + '" y="' + (H - 8) + '" text-anchor="middle" class="ax">' + (o.xl ? esc(o.xl(i)) : "day " + (i + 1)) + "</text>";
+    return s + "</svg>";
+  }
+  function dshort(iso) { var p = iso.split("-"); return +p[2] + " " + ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][+p[1] - 1]; }
+
+  function renderMonitor() {
+    var V = D.svc, U = V.users, X = {}; V.experiments.forEach(function (x) { X[x.id] = x; });
+    var dec = {}; V.decisions.forEach(function (d) { dec[d.id] = d; });
+    var who = function (u) { return U[u] ? U[u].name : u; };
+    var h = '<h1>The experiments desk</h1><p class="deck">Three weeks of the service watching the tests that were live. Every morning it pulls yesterday’s numbers, checks the traffic split and the refund rate while a test runs, and reads a test only when it has the users it was planned for.</p>';
+    var srm = V.alerts.filter(function (a) { return a.kind === "srm"; })[0], gr = V.alerts.filter(function (a) { return a.kind === "guardrail"; })[0];
+    h += '<div class="kp">' + [
+      ["1 day", "from a broken split to the alert", srm ? "E-108, " + srm.raised_at.replace(" 06:00", "") : ""],
+      ["day " + gr.day, "a harmful test stopped, of 21 planned", "E-109, refund rate " + pct(gr.rel, 0)],
+      ["day 26", "when E-107 had its users, not day 21", "read then: no winner"],
+      [V.decisions.filter(function (d) { return d.status === "posted"; }).length + " posted", "memos, each after sign-off", "once each, in " + V.settings.channel]
+    ].map(function (k) { return '<div><b class="num">' + esc(k[0]) + "</b><span>" + esc(k[1]) + '</span><i>' + esc(k[2]) + "</i></div>"; }).join("") + "</div>";
+    // E-108: split
+    var e8 = X["E-108"], c8 = e8.checks;
+    var restartAt = c8.findIndex(function (c, i) { return i > 0 && c.day < c8[i - 1].day; });
+    h += '<div class="desk"><div class="figure"><div class="fh"><span class="kick">Cart · ' + e8.id + '</span><h2>' + esc(e8.name) + '</h2></div>' +
+      lineChart({ w: 520, h: 210, n: c8.length, log: true, y: [1e-8, 1], ticks: [1, 1e-2, 1e-4, 1e-6, 1e-8], fmtY: function (t) { return t === 1 ? "1" : "1e" + Math.round(Math.log10(t)); },
+        series: [{ vals: c8.map(function (c) { return c.srm_p; }), cls: "s1" }], thresh: { v: 0.001, label: "alert below p 0.001" },
+        marks: [{ x: c8.findIndex(function (c) { return c.srm_p < 0.001; }), label: "alert, paused" }, { x: restartAt, label: "restarted" }], xl: function (i) { return dshort(c8[i].date); }, aria: "Traffic split p-value by day" }) +
+      '<p class="cap"><b>The split broke on 5 Dec.</b> ' + esc(srm.counts[0].toLocaleString("en-US")) + " users saw the control and " + esc(srm.counts[1].toLocaleString("en-US")) + " the variant, against an even plan. The sync on " + esc(srm.raised_at) + " raised the alert; " + who(e8.paused_by) + " paused it (Mei, the product manager, was refused). The cause: " + esc(srm.resolution.split(";")[0].toLowerCase()) + ". It restarted on " + esc(e8.restarted_at.replace(" 11:00", "")) + " with the " + e8.set_aside + " affected days set aside, and the split has held since.</p></div>";
+    // E-109: guardrail
+    var e9 = X["E-109"], c9 = e9.checks, d9 = dec["E-109"];
+    h += '<div class="figure"><div class="fh"><span class="kick">Product page · ' + e9.id + '</span><h2>' + esc(e9.name) + '</h2></div>' +
+      lineChart({ w: 520, h: 210, n: c9.length, log: true, y: [1e-3, 1], ticks: [1, 0.1, 0.01, 0.001], fmtY: function (t) { return String(t); },
+        series: [{ vals: c9.map(function (c) { return c.g_p; }), cls: "s2" }, { vals: c9.map(function (c) { return c.g_seq_p; }), cls: "s1" }], thresh: { v: 0.05, label: "0.05" },
+        marks: [{ x: gr.day - 1, label: "stopped" }], xl: function (i) { return dshort(c9[i].date); }, aria: "Refund rate p-values by day" }) +
+      '<p class="leg"><span class="k s2"></span>daily p-value, as a dashboard shows it <span class="k s1"></span>always-valid p-value</p>' +
+      '<p class="cap"><b>Refunds up ' + pct(gr.rel, 0) + ".</b> A daily p-value was under 0.05 from day 1; acting on it would mean stopping good tests on noise too. The always-valid test, which allows looking every day, crossed on day " + gr.day + ". " + who(e9.stopped_by) + " stopped it (Ana was refused: stopping is the Head of Growth’s call), the analysis said " + esc(D.verdicts[d9.verdict].toLowerCase()) + ", and the memo was posted after sign-off.</p></div>";
+    // E-107: users against the plan
+    var e7 = X["E-107"], c7 = e7.checks, d7 = dec["E-107"], need = c7[0].need;
+    var all7 = c7.map(function (c) { return c.have; });
+    h += '<div class="figure"><div class="fh"><span class="kick">Search · ' + e7.id + '</span><h2>' + esc(e7.name) + '</h2></div>' +
+      lineChart({ w: 520, h: 210, n: c7.length, y: [0, 90000], ticks: [0, 30000, 60000, 90000], fmtY: function (t) { return t / 1000 + "k"; },
+        series: [{ vals: all7, cls: "s1" }], thresh: { v: need, label: "needed: " + need.toLocaleString("en-US") + " per variant" },
+        marks: [{ x: c7.findIndex(function (c) { return c.date === "2026-12-16"; }), label: "day 21, planned end" }], xl: function (i) { return dshort(c7[i].date); }, aria: "Users per variant against the sample needed" }) +
+      '<p class="cap"><b>Planned for 21 days, needed 26.</b> On day 21 it had ' + e7.extended.have.toLocaleString("en-US") + " of the " + need.toLocaleString("en-US") + " users per variant it needed, so the service kept it running instead of reading it. On day 25 a dashboard showed p = 0.04. On day 26 it had its users; the analysis ran on its own and found " + esc(D.verdicts[d7.verdict].toLowerCase()) + ": " + pct(d7.rel) + " with an interval from " + pct(d7.ci[0]) + " to " + pct(d7.ci[1]) + ".</p></div>";
+    // decisions
+    h += '<div class="figure"><div class="fh"><span class="kick">Decisions</span><h2>Read, signed, posted</h2></div><table class="t"><thead><tr><th>Experiment</th><th>Verdict</th><th>Analysed</th><th>Submitted</th><th>Signed</th><th>Posted</th></tr></thead><tbody>' +
+      V.decisions.map(function (d) { return "<tr><td><b>" + d.id + "</b> " + esc(d.name) + '<div class="small">' + (d.held_back ? "Claude’s draft said what the numbers don’t, so it was held back; the memo written by code was posted." : "Claude’s memo passed its checks.") + "</div></td><td>" + stamp(d.verdict) + '</td><td class="small">' + esc(d.analysed_at) + '</td><td class="small">' + esc(d.submitted_at) + "<br>" + who(d.submitted_by) + '</td><td class="small">' + esc(d.signed_at) + "<br>" + who(d.signed_by) + '</td><td class="small">' + esc(d.posted_at) + "</td></tr>"; }).join("") + "</tbody></table></div></div>";
+    $("#view").innerHTML = h;
+  }
+
+  function renderAdmin() {
+    var V = D.svc, R = V.roles, U = V.users, refusals = V.audit.filter(function (e) { return e.action === "refused"; }).length;
+    var h = '<h1>Admin</h1><p class="deck">Every sync, analysis, memo and notice is a background job with an idempotency key. Failures retry with backoff; a job that can never succeed waits in the error queue for an admin. Every action, and every refusal, is in a hash-chained audit log.</p>';
+    h += '<div class="kp">' + [[V.counts.done || 0, "jobs done"], [V.notable.length, "recovered after a failure"], [refusals, "refused by role"], [V.verify.ok ? "intact" : "broken", "audit chain"]].map(function (k) { return '<div><b class="num">' + esc(k[0]) + "</b><span>" + esc(k[1]) + "</span></div>"; }).join("") + "</div>";
+    h += '<div class="desk"><div class="figure"><h3>Jobs</h3><table class="t"><thead><tr><th>Kind</th><th class="r">Done</th><th class="r">Retried</th></tr></thead><tbody>' + V.kinds.map(function (k) { return '<tr><td class="num">' + esc(k.kind) + '</td><td class="r">' + k.done + '</td><td class="r">' + (k.retried || "·") + "</td></tr>"; }).join("") + "</tbody></table>" +
+      '<h3 style="margin-top:16px">Failures</h3>' + V.notable.map(function (j) { return '<div class="jr"><span class="num">#' + j.id + " " + esc(j.kind) + " " + esc(j.what || "") + '</span> · done on attempt ' + j.attempts + '<div class="small">' + esc(j.at) + ": " + esc(j.error) + ". Retried after 5 minutes" + (j.kind === "memo.post" ? " with the same message id, so the team saw the memo once." : " with the same key, so the day was counted once.") + "</div></div>"; }).join("") +
+      '<h3 style="margin-top:16px">Settings</h3><table class="t"><tbody>' + Object.keys(V.settings).map(function (k) { return '<tr><td class="num">' + k + '</td><td class="num">' + esc(V.settings[k]) + "</td></tr>"; }).join("") + "</tbody></table></div>";
+    h += '<div class="figure"><h3>Who may do what</h3><table class="t mx"><thead><tr><th>Permission</th>' + R.roles.map(function (r) { return '<th class="c">' + esc(r) + "</th>"; }).join("") + "</tr></thead><tbody>" + Object.keys(R.actions).map(function (p) { return '<tr><td class="num">' + esc(p) + "</td>" + R.actions[p].map(function (x) { return '<td class="c">' + (x ? '<span class="yes">●</span>' : '<span class="small">·</span>') + "</td>"; }).join("") + "</tr>"; }).join("") + "</tbody></table>" +
+      '<h3 style="margin-top:16px">Integrations</h3><table class="t"><tbody>' + V.integrations.map(function (a) { return "<tr><td><b>" + esc(a.name) + "</b></td><td>" + a.mode + '</td><td class="r">' + a.calls + '</td><td class="small num">' + esc(a.env.join(" ")) + "</td></tr>"; }).join("") + "</tbody></table></div></div>";
+    h += '<div class="figure"><h3>Audit log, newest first</h3><div class="audit">' + V.audit.slice(0, 16).map(function (e) {
+      var d = e.detail || {}, extra = d.why || d.error || d.verdict || d.decision || (d.to !== undefined ? String(d.to) : "") || (d.until_day ? "runs on to day " + d.until_day : "");
+      return '<div class="arow"><span class="num small">' + esc(e.at) + '</span><span class="act' + (e.action === "refused" ? " no" : "") + '">' + esc(e.action) + "</span><span>" + esc(U[e.actor] ? U[e.actor].name : e.actor) + (e.target ? ' <span class="small">' + esc(e.target) + "</span>" : "") + (extra ? '<div class="small">' + esc(String(extra).slice(0, 110)) + "</div>" : "") + '</span><span class="num small">' + esc(e.hash) + "</span></div>";
+    }).join("") + "</div></div>";
+    h += '<div class="figure"><h3>Structured logs</h3><pre class="logs">' + V.logs.slice(-14).map(function (l) { return esc(JSON.stringify(l)); }).join("\n") + "</pre></div>";
+    $("#view").innerHTML = h;
+  }
+
   /* ------------------------------------------------------------ routing and events */
   function render() {
     var parts = ((location.hash.slice(1) || "registry").split("?")[0]).split("/");
-    S.view = parts[0] === "exp" ? "exp" : ["registry", "planner", "rules", "evals"].indexOf(parts[0]) >= 0 ? parts[0] : "registry";
+    S.view = parts[0] === "exp" ? "exp" : ["registry", "planner", "rules", "evals", "monitor", "admin"].indexOf(parts[0]) >= 0 ? parts[0] : "registry";
     if (S.view === "exp") S.id = parts[1];
     chrome();
-    ({ registry: renderRegistry, exp: renderExp, planner: renderPlanner, rules: renderRules, evals: renderEvals })[S.view]();
+    ({ registry: renderRegistry, exp: renderExp, planner: renderPlanner, rules: renderRules, evals: renderEvals, monitor: renderMonitor, admin: renderAdmin })[S.view]();
   }
   window.addEventListener("hashchange", function () { render(); window.scrollTo(0, 0); });
   document.addEventListener("click", function (e) {

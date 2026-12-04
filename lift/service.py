@@ -1,0 +1,390 @@
+"""The service around the analyst: daily exports, live health checks on running experiments,
+analysis when a test reaches its planned sample, sign-off and the memo posted once, as background
+jobs with roles and a hash-chained audit log.
+
+- Every morning a job per running experiment pulls yesterday's rows from the experimentation
+  platform, keyed by experiment and date, so a retry never counts a day twice. A platform timeout
+  retries with backoff.
+- After each sync, code checks the experiment while it runs: the traffic split (a broken split
+  makes every result unreadable, so it alerts at once and recommends pausing) and the guardrail
+  metric with an always-valid sequential test, so a harmful change can be stopped early without
+  the false alarms that checking a normal p-value every day gives.
+- When an experiment reaches its planned duration, the analysis runs on its own, the verdict and a
+  checked memo are queued for the analyst, and the Head of Growth signs off. The memo is posted to
+  the team channel by its own job, once.
+"""
+from __future__ import annotations
+
+import calendar
+import copy
+import logging
+import time
+
+from . import analysis as A, data as D, memo as M, stats as S
+from .platform.adapters import Mock
+from .platform.audit import Audit
+from .platform.auth import Forbidden, Roles
+from .platform.jobs import Jobs
+from .platform.store import Store
+
+log = logging.getLogger("lift")
+
+USERS = {"ana": {"name": "Ana Ruiz", "role": "Analyst"}, "jonah": {"name": "Jonah Park", "role": "Head of Growth"},
+         "mei": {"name": "Mei Tanaka", "role": "Product manager"}, "rosa": {"name": "Rosa Lind", "role": "Admin"}}
+PERMISSIONS = {
+    "experiment.pause": ["Analyst", "Head of Growth"], "experiment.restart": ["Analyst"], "experiment.stop": ["Head of Growth"],
+    "decision.submit": ["Analyst"], "decision.sign": ["Head of Growth"], "sync.run": ["Analyst", "Admin"],
+    "errors.manage": ["Admin"], "settings.edit": ["Admin"], "read": ["Analyst", "Head of Growth", "Product manager", "Admin"],
+}
+DEFAULT_SETTINGS = {"sync_hour": 6, "srm_p": 0.001, "guardrail_alpha": 0.05, "guardrail_tau2": 0.0009,
+                    "guardrail_tolerance": 0.10, "channel": "#growth-experiments"}
+ENV = {"GrowthBook": ["GROWTHBOOK_API_HOST", "GROWTHBOOK_SECRET_KEY"], "Slack": ["SLACK_BOT_TOKEN"], "Claude": ["ANTHROPIC_API_KEY"]}
+
+# Experiments that run during the demo month. E-107 is the one already in the registry, still running.
+LIVE = [
+    {"id": "E-108", "name": "Delivery date estimate in the cart", "area": "Cart", "owner": "ana", "start": "2026-12-01",
+     "hypothesis": "Showing when an order will arrive removes a reason to hesitate at the cart.",
+     "variants": ["Control", "Delivery estimate"], "weights": [1, 1], "baseline": 0.032, "mde": 0.08, "planned_days": 21, "traffic": 6400,
+     "truth": {"lift": [0.0, 0.04]}, "days": 30, "status": "running", "guardrail": "refund_rate", "seed": 31,
+     "bug": {"from": 4, "to": 6, "lost": 0.12, "what": "a cache rule served the old cart to 12% of the variant's mobile visitors, who were counted as never arriving"}},
+    {"id": "E-109", "name": "Tent and sleeping bag bundle discount", "area": "Product page", "owner": "ana", "start": "2026-12-02",
+     "hypothesis": "A bundle price sells more complete setups.",
+     "variants": ["Control", "Bundle"], "weights": [1, 1], "baseline": 0.032, "mde": 0.08, "planned_days": 21, "traffic": 6400,
+     "truth": {"lift": [0.0, 0.04], "refund_lift": 0.8}, "days": 30, "status": "running", "guardrail": "refund_rate", "seed": 24},
+]
+
+
+def fmt(ts):
+    t = time.gmtime(ts)
+    return f"{time.strftime('%a', t)} {t.tm_mday} {time.strftime('%b', t)} {t.tm_hour:02d}:{t.tm_min:02d}"
+
+
+def iso(ts):
+    return time.strftime("%Y-%m-%d", time.gmtime(ts))
+
+
+def short(date):
+    y, m, d = map(int, date.split("-"))
+    return f"{d} {time.strftime('%b', time.gmtime(calendar.timegm((y, m, d, 0, 0, 0))))}"
+
+
+def platform_rows():
+    """Every row the experimentation platform will ever report for the running experiments."""
+    out = {}
+    e7 = dict(next(e for e in D.EXPERIMENTS if e["id"] == "E-107"), days=30)
+    out["E-107"] = D.generate(e7)
+    for e in LIVE:
+        D.SEEDS[e["id"]] = e["seed"]
+        rows = D.generate(e)
+        bug = e.get("bug")
+        if bug:
+            for r in rows:
+                k = (calendar.timegm(time.strptime(r["date"], "%Y-%m-%d")) - calendar.timegm(time.strptime(e["start"], "%Y-%m-%d"))) // 86400
+                if r["variant"] != e["variants"][0] and bug["from"] <= k <= bug["to"]:
+                    keep = 1 - bug["lost"]
+                    for f in ("users", "conversions", "add_to_cart", "refunds"):
+                        r[f] = int(r[f] * keep)
+                    r["revenue"], r["revenue_sq"] = round(r["revenue"] * keep, 2), round(r["revenue_sq"] * keep, 2)
+        out[e["id"]] = rows
+    return out
+
+
+class Service:
+    def __init__(self, store=None, adapters=None, rows=None):
+        self.s = store or Store()
+        self.audit = Audit(self.s)
+        self.jobs = Jobs(self.s, self.audit, base_delay=300)
+        self.roles = Roles(USERS, PERMISSIONS)
+        self.adapters = adapters or {k: Mock(k) for k in ENV}
+        self.source = rows or platform_rows()
+        self.experiments = {e["id"]: copy.deepcopy(e) for e in D.EXPERIMENTS + LIVE}
+        for k, v in DEFAULT_SETTINGS.items():
+            if self.s.setting(k) is None:
+                self.s.set_setting(k, v)
+        for eid in self.source:
+            if self.s.get("exp", eid) is None:
+                e = self.experiments[eid]
+                self.s.put("exp", eid, {"id": eid, "name": e["name"], "start": e["start"], "window_start": e["start"], "planned_days": e["planned_days"],
+                                        "restarts": 0}, status="running")
+        self.jobs.handler("export.sync")(lambda p, j: self._sync(p))
+        self.jobs.handler("analysis.run")(lambda p, j: self._analyse(p))
+        self.jobs.handler("memo.post")(lambda p, j: self._post(p))
+        self.jobs.handler("notify")(lambda p, j: self.adapters["Slack"].call("post", channel=p.get("channel") or self.s.setting("channel"), text=p["text"]))
+
+    def _require(self, user, perm):
+        try:
+            return self.roles.require(user, perm)
+        except Forbidden as e:
+            self.audit.record(user, "refused", perm, {"why": str(e)}, USERS.get(user, {}).get("role"))
+            raise
+
+    def _role(self, user):
+        return USERS[user]["role"] if user in USERS else None
+
+    def notify(self, text, key):
+        self.jobs.enqueue("notify", {"text": text}, key=key)
+
+    def _save(self, coll, rec, status):
+        self.s.put(coll, rec["id"], {k: v for k, v in rec.items() if not k.startswith("_")}, status=status)
+
+    # ---------------------------------------------------------------- daily sync and live checks
+    def sync_all(self, user=None):
+        if user is not None:
+            self._require(user, "sync.run")
+        day = iso(self.s.clock() - 86400)
+        out = []
+        for x in self.s.list("exp", status="running"):
+            out.append(self.jobs.enqueue("export.sync", {"exp": x["id"], "date": day}, key=f"sync:{x['id']}:{day}")["id"])
+        return out
+
+    def rows(self, eid):
+        return [r for r in self.s.list("row", limit=5000) if r["exp"] == eid]
+
+    def window(self, eid):
+        x = self.s.get("exp", eid)
+        return [r for r in self.rows(eid) if r["date"] >= x["window_start"]]
+
+    def _sync(self, p):
+        eid, day = p["exp"], p["date"]
+        got = self.adapters["GrowthBook"].call("export", experiment=eid, date=day)
+        rows = got if isinstance(got, list) else [r for r in self.source[eid] if r["date"] == day]
+        for r in rows:
+            self.s.put("row", f"{eid}:{day}:{r['variant']}", dict(r, exp=eid))
+        e, x = self.experiments[eid], self.s.get("exp", eid)
+        win = self.window(eid)
+        days = sorted({r["date"] for r in win})
+        tot = A.totals(win, e["variants"])
+        counts = [tot[v]["users"] for v in e["variants"]]
+        srm = S.srm(counts, e["weights"])
+        g = self.guardrail(e, win)
+        rec = {"id": f"{eid}:{day}", "exp": eid, "date": day, "day": len(days), "users": counts, "srm_p": srm["p"], **g}
+        self.s.put("check", rec["id"], rec)
+        now = self.s.clock()
+        if srm["p"] < self.s.setting("srm_p") and not self.s.get("alert", f"srm:{eid}:{x['restarts']}"):
+            self.s.put("alert", f"srm:{eid}:{x['restarts']}", {"id": f"srm:{eid}:{x['restarts']}", "exp": eid, "kind": "srm", "raised_at": fmt(now), "day": len(days),
+                                                             "counts": counts, "expected": [round(v) for v in srm["expected"]], "p": srm["p"]}, status="open")
+            self.notify(f"{eid} {e['name']}: traffic split broken on day {len(days)} ({counts[0]:,} vs {counts[1]:,}, p = {srm['p']:.1e}). "
+                        "Results can't be read; pause it and find the cause.", f"alert:srm:{eid}:{x['restarts']}")
+        if g["harmed"] and not self.s.get("alert", f"guardrail:{eid}"):
+            self.s.put("alert", f"guardrail:{eid}", {"id": f"guardrail:{eid}", "exp": eid, "kind": "guardrail", "raised_at": fmt(now), "day": len(days),
+                                                    "rel": g["g_rel"], "seq_p": g["g_seq_p"], "naive_first": g["naive_first"]}, status="open")
+            self.notify(f"{eid} {e['name']}: refund rate {g['g_rel'] * 100:+.0f}% on day {len(days)}, always-valid p = {g['g_seq_p']:.3f}. "
+                        "Recommend stopping now rather than at day " + str(e["planned_days"]) + ".", f"alert:guardrail:{eid}")
+        need = S.sample_size(e["baseline"], e["mde"], D.SETTINGS["alpha"], D.SETTINGS["power"])
+        have = min(counts)
+        rec.update(need=need, have=have)
+        self.s.put("check", rec["id"], rec)
+        if len(days) >= x["planned_days"] and x["_status"] == "running":
+            if have >= need:
+                self._save("exp", dict(x, finished=day), "complete")
+                self.jobs.enqueue("analysis.run", {"exp": eid, "reason": "planned sample reached"}, key=f"analysis:{eid}:{x['restarts']}")
+            elif not x.get("extended"):
+                more = -(-need * len(days) // max(1, have))  # days at the traffic seen so far
+                self._save("exp", dict(x, extended={"at": fmt(now), "day": len(days), "have": have, "need": need, "until_day": more}), "running")
+                self.notify(f"{eid} {e['name']} reached its planned {x['planned_days']} days with {have:,} of the {need:,} users per variant it needs. "
+                            f"It keeps running to about day {more}; reading it now would be reading noise.", f"extended:{eid}")
+                self.audit.record("system", "experiment.extended", eid, {"have": have, "need": need, "until_day": more})
+        log.info("export synced", extra={"ctx": {"exp": eid, "date": day, "day": len(days), "srm_p": round(srm["p"], 6), "g_seq_p": round(g["g_seq_p"], 4)}})
+        return {"exp": eid, "day": len(days), "srm_p": srm["p"]}
+
+    def guardrail(self, e, rows):
+        """The refund rate with a normal p-value (as a dashboard shows it) and an always-valid one."""
+        days = sorted({r["date"] for r in rows})
+        c, t = e["variants"][0], e["variants"][1]
+        diffs, vs, naive_first, pr = [], [], None, None
+        for k in range(1, len(days) + 1):
+            tot = A.totals(rows, e["variants"], k)
+            pr = S.proportion(tot[c]["refunds"], max(1, tot[c]["conversions"]), tot[t]["refunds"], max(1, tot[t]["conversions"]))
+            diffs.append(pr["diff"])
+            vs.append(pr["se"] ** 2)
+            if naive_first is None and pr["p"] < 0.05 and pr["rel"] > 0:
+                naive_first = k
+        seq = S.msprt_p(diffs, vs, self.s.setting("guardrail_tau2")) if diffs else 1.0
+        rel = pr["rel"] if pr else 0.0
+        harmed = seq < self.s.setting("guardrail_alpha") and rel > self.s.setting("guardrail_tolerance")
+        return {"g_rel": rel, "g_p": pr["p"] if pr else 1.0, "g_seq_p": seq, "harmed": harmed, "naive_first": naive_first}
+
+    # ---------------------------------------------------------------- actions on a running experiment
+    def pause(self, user, eid, reason):
+        self._require(user, "experiment.pause")
+        x = self.s.get("exp", eid)
+        if x["_status"] != "running":
+            raise ValueError("only a running experiment can be paused")
+        self.adapters["GrowthBook"].call("pause", experiment=eid)
+        self._save("exp", dict(x, paused_at=fmt(self.s.clock()), paused_by=user, pause_reason=reason), "paused")
+        self.audit.record(user, "experiment.paused", eid, {"why": reason}, self._role(user))
+
+    def restart(self, user, eid, fix):
+        """After the cause is fixed: data before the restart is set aside and the planned duration starts again."""
+        self._require(user, "experiment.restart")
+        x = self.s.get("exp", eid)
+        if x["_status"] != "paused":
+            raise ValueError("pause it first")
+        self.adapters["GrowthBook"].call("restart", experiment=eid)
+        today = iso(self.s.clock())
+        for a in self.s.list("alert", status="open"):
+            if a["exp"] == eid and a["kind"] == "srm":
+                self._save("alert", dict(a, resolved_at=fmt(self.s.clock()), resolution=fix), "resolved")
+        self._save("exp", dict(x, window_start=today, restarts=x["restarts"] + 1, restarted_at=fmt(self.s.clock()), fix=fix, set_aside=len({r["date"] for r in self.window(eid)})), "running")
+        self.audit.record(user, "experiment.restarted", eid, {"why": fix, "from": today}, self._role(user))
+
+    def stop(self, user, eid, reason):
+        self._require(user, "experiment.stop")
+        x = self.s.get("exp", eid)
+        if x["_status"] not in ("running", "paused"):
+            raise ValueError("already finished")
+        self.adapters["GrowthBook"].call("stop", experiment=eid)
+        self._save("exp", dict(x, stopped_at=fmt(self.s.clock()), stopped_by=user, stop_reason=reason), "stopped")
+        for a in self.s.list("alert", status="open"):
+            if a["exp"] == eid:
+                self._save("alert", dict(a, resolved_at=fmt(self.s.clock()), resolution=f"stopped by {USERS[user]['name']}"), "resolved")
+        self.audit.record(user, "experiment.stopped", eid, {"why": reason}, self._role(user))
+        self.jobs.enqueue("analysis.run", {"exp": eid, "reason": "stopped on a guardrail"}, key=f"analysis:{eid}:stop")
+
+    # ---------------------------------------------------------------- analysis and decision
+    def _analyse(self, p):
+        eid = p["exp"]
+        e = dict(self.experiments[eid], status="stopped")
+        win = self.window(eid)
+        e["days"] = len({r["date"] for r in win})
+        if p["reason"].startswith("stopped"):
+            e["planned_days"] = e["days"]  # stopped on purpose: the guardrail decides, not the sample
+        a = A.analyse(e, win, settings=dict(D.SETTINGS, guardrail_tolerance=self.s.setting("guardrail_tolerance")))
+        if p["reason"].startswith("stopped") and any(g["harmed"] for g in a["guardrails"]):
+            a["verdict"], a["label"] = "dont_ship", A.VERDICTS["dont_ship"]
+            a["why"] = ("Stopped early because the refund rate rose past the tolerance. The always-valid test allows stopping "
+                        "as soon as it is sure, so nobody had to wait for the planned sample to keep losing money.")
+        self.adapters["Claude"].call("memo", experiment=eid, verdict=a["verdict"])
+        memo = M.review(a, e)
+        self.s.put("decision", eid, {"id": eid, "name": e["name"], "verdict": a["verdict"], "label": a["label"], "why": a["why"],
+                                     "reason": p["reason"], "days": e["days"], "rel": a["primary"]["res"]["rel"], "ci": a["primary"]["res"]["rel_ci"],
+                                     "p": a["primary"]["res"]["p"], "checks": [{"name": c["name"], "ok": c["ok"], "text": c["text"]} for c in a["checks"]],
+                                     "memo": memo["use"], "held_back": memo["held_back"], "problems": memo["problems"],
+                                     "analysed_at": fmt(self.s.clock())}, status="awaiting analyst")
+        self.notify(f"{eid} {e['name']} is ready to read: {a['label']}. {a['why']}", f"ready:{eid}")
+        log.info("analysis done", extra={"ctx": {"exp": eid, "verdict": a["verdict"]}})
+        return {"exp": eid, "verdict": a["verdict"]}
+
+    def submit(self, user, eid):
+        self._require(user, "decision.submit")
+        d = self.s.get("decision", eid)
+        if d is None or d["_status"] != "awaiting analyst":
+            raise ValueError("nothing to submit")
+        self._save("decision", dict(d, submitted_by=user, submitted_at=fmt(self.s.clock())), "awaiting sign-off")
+        self.audit.record(user, "decision.submitted", eid, {"verdict": d["verdict"]}, self._role(user))
+
+    def sign(self, user, eid, decision=None, reason=""):
+        self._require(user, "decision.sign")
+        d = self.s.get("decision", eid)
+        if d is None or d["_status"] != "awaiting sign-off":
+            raise ValueError("the analyst hasn't submitted this yet")
+        decision = decision or d["verdict"]
+        if decision != d["verdict"] and len(reason.split()) < 5:
+            raise ValueError("going against the analysis needs a reason of at least a sentence")
+        if d["verdict"] == "invalid" and decision == "ship":
+            raise ValueError("an invalid test can't be shipped on its result")
+        self._save("decision", dict(d, decision=decision, signed_by=user, signed_at=fmt(self.s.clock()), override=decision != d["verdict"], override_reason=reason), "signed")
+        self.audit.record(user, "decision.signed", eid, {"decision": decision, "override": decision != d["verdict"]}, self._role(user))
+        self.jobs.enqueue("memo.post", {"exp": eid}, key=f"memo:{eid}:{decision}")
+
+    def _post(self, p):
+        d = self.s.get("decision", p["exp"])
+        m = d["memo"]
+        text = f"*{A.VERDICTS[d['decision']]}* · {d['name']}\n{m['body']}"
+        if d["override"]:
+            text += f"\n_Decision differs from the analysis ({d['label']}). {USERS[d['signed_by']]['name']}: {d['override_reason']}_"
+        self.adapters["Slack"].call("post", channel=self.s.setting("channel"), text=text, client_msg_id=f"memo-{p['exp']}-{d['decision']}")
+        self._save("decision", dict(d, posted_at=fmt(self.s.clock())), "posted")
+        return {"exp": p["exp"]}
+
+    # ---------------------------------------------------------------- admin
+    def error_action(self, user, job_id, what):
+        self._require(user, "errors.manage")
+        (self.jobs.retry if what == "retry" else self.jobs.drop)(job_id, user)
+
+    def update_setting(self, user, k, v):
+        self._require(user, "settings.edit")
+        if k not in DEFAULT_SETTINGS:
+            raise KeyError(k)
+        old = self.s.setting(k)
+        self.s.set_setting(k, v)
+        self.audit.record(user, "setting.changed", f"setting:{k}", {"from": old, "to": v}, self._role(user))
+
+    def integrations(self):
+        return [dict(a.status(), env=ENV[k]) for k, a in self.adapters.items()]
+
+
+# ---------------------------------------------------------------- the demo weeks
+T0 = calendar.timegm((2026, 12, 3, 6, 0, 0))  # Thursday 3 December, 06:00
+END = calendar.timegm((2026, 12, 22, 12, 0, 0))
+
+
+def at(d, h, m=0):
+    return calendar.timegm((2026, 12, d, h, m, 0))
+
+
+def demo_run():
+    """Three weeks with a fake clock. Each morning at 06:00 yesterday's rows are synced for every
+    running experiment (the platform times out once on Sat 5 Dec and the job retries).
+    E-108's split breaks on its fifth day: the sync on Mon 7 Dec raises the alert, Ana pauses it
+    (Mei, the product manager, can't), the cache rule is fixed and Ana restarts it on Tue 8 Dec with
+    the broken days set aside. E-109's refund rate climbs: the always-valid test crosses on its
+    seventh day, Wed 9 Dec, Jonah stops it, the analysis says don't ship and the memo is posted
+    after sign-off. E-107 reaches its planned 21 days on Wed 16 Dec without the users it
+    needs, so it runs on instead of being read (on day 25 a dashboard would have shown p = 0.04);
+    on day 26 it has them, the analysis runs on its own and finds no winner, Ana submits on Tue 22
+    Dec, Jonah signs, and the memo is posted (Slack fails once and the job retries)."""
+    from .platform import logs
+    logs.setup()
+    clock = [float(T0)]
+    adapters = {k: Mock(k) for k in ENV}
+    svc = Service(Store(clock=lambda: clock[0]), adapters)
+    # rows the platform already holds from before the demo
+    for eid, rows in svc.source.items():
+        for r in rows:
+            if r["date"] < "2026-12-02":
+                svc.s.put("row", f"{eid}:{r['date']}:{r['variant']}", dict(r, exp=eid))
+
+    def attempt(fn, *a):
+        try:
+            return fn(*a)
+        except (Forbidden, ValueError, KeyError) as e:
+            log.info("refused", extra={"ctx": {"action": fn.__name__, "why": str(e)}})
+
+    def until(ts):
+        while clock[0] < ts:
+            svc.jobs.run_due()
+            clock[0] += 60
+        svc.jobs.run_due()
+
+    for d in range(3, 23):
+        until(at(d, 6))
+        if d == 5:
+            adapters["GrowthBook"].fail_next(1, TimeoutError("GrowthBook API: read timed out after 30s"))
+        svc.sync_all()
+        if d == 7:
+            until(at(7, 9, 10))
+            attempt(svc.pause, "mei", "E-108", "Split looks off.")
+            svc.pause("ana", "E-108", "Traffic split broken since 5 Dec; results can't be read until the cause is found.")
+        if d == 8:
+            until(at(8, 11))
+            svc.restart("ana", "E-108", LIVE[0]["bug"]["what"].capitalize() + "; the cache rule was fixed on 8 Dec.")
+        if d == 9:
+            until(at(9, 9, 30))
+            attempt(svc.stop, "ana", "E-109", "Refunds are up.")
+            svc.stop("jonah", "E-109", "Refund rate is clearly up; no need to wait 21 days to lose more money.")
+            until(at(9, 10, 30))
+            svc.submit("ana", "E-109")
+            attempt(svc.sign, "ana", "E-109")
+            until(at(9, 11))
+            svc.sign("jonah", "E-109")
+        if d == 22:
+            until(at(22, 10))
+            svc.submit("ana", "E-107")
+            until(at(22, 11))
+            adapters["Slack"].fail_next(1, ConnectionError("Slack API: 500 internal_error"))
+            svc.sign("jonah", "E-107")
+            attempt(svc.update_setting, "jonah", "guardrail_tolerance", 0.2)
+    until(END)
+    svc.update_setting("rosa", "channel", "#growth")
+    return svc

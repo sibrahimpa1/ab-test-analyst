@@ -1,3 +1,7 @@
 # Core and offline demo use the standard library only.
 pytest>=7
+# The service API (and its tests)
+fastapi>=0.110,<0.130
+httpx>=0.27
+uvicorn>=0.29,<0.40
 # Live memos: anthropic>=1,<2

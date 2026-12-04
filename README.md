@@ -37,6 +37,35 @@ pip install -r requirements.txt && python -m pytest -q
 
 Python 3.9+ with the standard library: every statistic is implemented in `lift/stats.py` and tested against textbook values. The tests also use Node.js, to check that the planner in the page gives the same answers as Python. No API key is needed: Claude's memos are recorded in `lift/recorded.json`. With `LIFT_LIVE=1` and `ANTHROPIC_API_KEY`, `lift/live.py` asks Claude for a memo from the analysis (never from the raw data), and the same checks apply. For real use, read the experiment export from GrowthBook's API or a GA4/BigQuery query, and post to a Slack webhook (see `.env.example`).
 
+## The service
+
+A review is one moment; experiments run for weeks. The service watches them while they run (`lift/service.py`, FastAPI in `lift/api.py`, SQLite through `lift/platform`):
+
+- **A daily sync.** Every morning a job per experiment pulls yesterday's rows from GrowthBook, keyed by experiment and date, so a timeout retries without counting a day twice.
+- **Split checks while it runs.** After each sync the traffic split is tested. A broken split raises an alert the same morning instead of at the end. The analyst or the Head of Growth pauses the test; when the analyst restarts it with the fix, the data before the restart is set aside.
+- **A guardrail that allows looking every day.** The refund rate is checked daily with an always-valid sequential test, so looking every morning doesn't raise false alarms. When it is clearly worse, the Head of Growth is alerted and can stop the test early; the analysis runs at once and says don't ship.
+- **Not read too early.** When a test reaches its planned days without the users it needs, it keeps running until it has them, and the analysis runs on its own the morning it does.
+- **Sign-off, then one post.** The analyst submits, the Head of Growth signs, and the memo is posted to Slack by a job with a message id, so a retry never posts it twice.
+- **Roles and audit.** Analyst, Head of Growth, product manager and admin. Every action and every refusal is written to a hash-chained audit log. Jobs, errors (retry or drop), settings and structured JSON logs are in the admin view and the API.
+- **Adapters.** GrowthBook, Slack and Claude are interfaces with a mock (for the demo, tests and failure drills) and a live client that reads its credentials from the environment.
+
+The demo weeks (`demo_run`): on Sat 5 Dec a cache rule serves the old cart to some mobile visitors of the delivery-date test; on Mon 7 Dec the sync flags the split, the product manager is refused the pause, the analyst pauses it and restarts it on Tue 8 Dec with those days set aside. On Wed 9 Dec the bundle-discount test shows refunds clearly up on day 7; the analyst is refused the stop, the Head of Growth stops it, signs "don't ship" and the memo is posted. The search test reaches its planned 21 days on 16 Dec short of users, keeps running, completes on 21 Dec with no winner, and its memo is posted on 22 Dec after one Slack failure and a retry.
+
+```bash
+docker compose up --build                     # the API on http://localhost:8011, data in ./var
+curl -H "X-User: ana" localhost:8011/api/experiments
+```
+
+| Endpoint | Who |
+|---|---|
+| `GET /api/experiments`, `/api/experiments/{id}/checks`, `/api/decisions`, `/api/alerts` | everyone |
+| `POST /api/experiments/{id}/pause` | analyst, Head of Growth |
+| `POST /api/experiments/{id}/restart`, `/api/decisions/{id}/submit` | analyst |
+| `POST /api/experiments/{id}/stop`, `/api/decisions/{id}/sign` | Head of Growth |
+| `POST /api/sync` | analyst, admin |
+| `POST /api/errors/{job}/retry`, `/drop`, `PUT /api/settings/{key}` | admin |
+| `GET /api/jobs`, `/api/errors`, `/api/audit`, `/api/logs`, `/api/health` | everyone (health needs no user) |
+
 ## How it works
 
 | Part | File | What it decides |
@@ -46,6 +75,7 @@ Python 3.9+ with the standard library: every statistic is implemented in `lift/s
 | Memo | `lift/memo.py` | The memo checks, and the plain memo written by code when Claude's is held back |
 | Review | `lift/review.py` | Submit, sign off or overrule with a reason, post once |
 | Data | `lift/data.py` | Seven experiments simulated day by day with a known truth |
+| Service | `lift/service.py`, `lift/api.py` | Daily sync, split and guardrail checks while a test runs, pause, restart, stop, sign-off and the Slack post as jobs, roles and audit |
 | Evals | `lift/evals.py` | Verdicts against the truth, planted memo mistakes caught, workflow guardrails |
 | Planner | `web/planner.js` | The page's sample size and power; `tests/test_parity.py` requires the same results as Python |
 
