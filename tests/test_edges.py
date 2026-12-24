@@ -30,7 +30,7 @@ def morning(svc, clock, d):
 def play(*steps, answers=None, page=ROOT / "site" / "index.html"):
     if not shutil.which("node"):
         pytest.skip("needs node")
-    run = subprocess.run(["node", str(ROOT / "tests" / "act.js"), str(page), json.dumps(steps), json.dumps(answers or {})], capture_output=True, text=True)
+    run = subprocess.run(["node", str(ROOT / "tests" / "act.js"), str(page)], input=json.dumps({"steps": steps, "answers": answers or {}}), capture_output=True, text=True, encoding="utf-8")
     assert run.returncode == 0, run.stderr
     return json.loads(run.stdout)
 

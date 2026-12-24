@@ -1,9 +1,9 @@
-/* node act.js <page.html> <steps> [answers]: clicks through the built page without a browser: runs a script of steps against a minimal document
+/* node act.js <page.html>, with {steps, answers} on standard input (too long for an argument on Linux): clicks through the built page without a browser: runs a script of steps against a minimal document
    and prints what the page's own data says afterwards. Steps: ["go", hash], ["click", act, dataset],
    ["user", id], ["submit", kind, id, values], ["type", dataset, value], ["later"].
    answers: what the service says to each "METHOD path", one after the other; the last one repeats. */
 const fs = require("fs"), vm = require("vm");
-const [file, steps, answers] = process.argv.slice(2);
+const file = process.argv[2], { steps, answers } = JSON.parse(fs.readFileSync(0, "utf8"));
 const html = fs.readFileSync(file, "utf8");
 const els = {}, on = {}, doc = {}, timers = [];
 const el = (d) => ({ innerHTML: "", textContent: "", dataset: d || {}, style: {}, value: "", hidden: false, offsetWidth: 0, offsetHeight: 0, classList: { add() {}, remove() {}, toggle() {} },
@@ -13,7 +13,7 @@ const document = { querySelector: (s) => (els[s] = els[s] || el()), querySelecto
 const location = { hash: "" };
 const win = { document, location, addEventListener: (t, f) => ((on[t] = on[t] || []).push(f)), scrollTo() {}, setTimeout: (f, ms) => timers.push([f, ms]), clearTimeout: (i) => { if (timers[i - 1]) timers[i - 1][0] = null; },
   matchMedia: () => ({ matches: false, addEventListener() {} }), innerWidth: 1400, console };
-const say = JSON.parse(answers || "{}"), asked = [];
+const say = answers, asked = [];
 win.fetch = (path, o) => {
   const key = o.method + " " + path, list = say[key], a = list && (list.length > 1 ? list.shift() : list[0]);
   asked.push([key, o.headers.Authorization || o.headers["X-User"] || "", o.body || ""]);
@@ -37,7 +37,7 @@ const DO = {
 (async () => {
   const seen = [], settle = async () => { for (let i = 0; i < 60; i++) await null; };
   await settle();
-  for (const [name, ...args] of JSON.parse(steps)) { DO[name](...args); await settle(); seen.push(view()); }
+  for (const [name, ...args] of steps) { DO[name](...args); await settle(); seen.push(view()); }
   const D = win.LIFT || { items: [], alerts: [] };
   process.stdout.write(JSON.stringify({ views: seen, asked, items: Object.fromEntries(D.items.map((i) => [i.e.id, { decision: i.decision && i.decision.status, exp: i.exp && i.exp.status, checks: i.a.checks.map((c) => [c.id, c.ok]) }])), alerts: D.alerts, toast: (els["#toast"] || el()).innerHTML }));
 })();
