@@ -19,15 +19,16 @@ import calendar
 import copy
 import logging
 import os
+import math
 import re
 import time
 
-from . import analysis as A, data as D, live, memo as M, stats as S
+from . import analysis as A, data as D, live, memo as M, overlap, portfolio, schedule, segments, sequential, stats as S
 from .platform.adapters import Mock
 from .platform.audit import Audit
 from .platform.auth import Forbidden, Roles
 from .platform.jobs import Jobs
-from .platform.store import Store
+from .platform.store import Conflict, Store
 
 log = logging.getLogger("lift")
 
@@ -35,7 +36,7 @@ USERS = {"ana": {"name": "Ana Ruiz", "role": "Analyst"}, "jonah": {"name": "Jona
          "mei": {"name": "Mei Tanaka", "role": "Product manager"}, "rosa": {"name": "Rosa Lind", "role": "Admin"}}
 PERMISSIONS = {
     "experiment.pause": ["Analyst", "Head of Growth"], "experiment.restart": ["Analyst"], "experiment.stop": ["Head of Growth"],
-    "decision.submit": ["Analyst"], "decision.sign": ["Head of Growth"], "sync.run": ["Analyst", "Admin"],
+    "decision.submit": ["Analyst"], "plan.edit": ["Analyst", "Head of Growth"], "decision.sign": ["Head of Growth"], "sync.run": ["Analyst", "Admin"],
     "errors.manage": ["Admin"], "settings.edit": ["Admin"], "read": ["Analyst", "Head of Growth", "Product manager", "Admin"],
 }
 DEFAULT_SETTINGS = {"sync_hour": 6, "srm_p": 0.001, "guardrail_alpha": 0.05, "guardrail_tau2": 0.0009,
@@ -46,7 +47,7 @@ ENV = {"GrowthBook": ["GROWTHBOOK_API_HOST", "GROWTHBOOK_SECRET_KEY"], "Slack": 
 LIVE = [
     {"id": "E-108", "name": "Delivery date estimate in the cart", "area": "Cart", "owner": "ana", "start": "2026-12-01",
      "hypothesis": "Showing when an order will arrive removes a reason to hesitate at the cart.",
-     "variants": ["Control", "Delivery estimate"], "weights": [1, 1], "baseline": 0.032, "mde": 0.08, "planned_days": 21, "traffic": 6400,
+     "variants": ["Control", "Delivery estimate"], "weights": [1, 1], "baseline": 0.032, "mde": 0.08, "planned_days": 21, "traffic": 6400, "looks": [7, 14, 21],
      "truth": {"lift": [0.0, 0.04]}, "days": 30, "status": "running", "guardrail": "refund_rate", "seed": 31,
      "bug": {"from": 4, "to": 6, "lost": 0.12, "what": "a cache rule served the old cart to 12% of the variant's mobile visitors, who were counted as never arriving"}},
     {"id": "E-109", "name": "Tent and sleeping bag bundle discount", "area": "Product page", "owner": "ana", "start": "2026-12-02",
@@ -74,6 +75,30 @@ def _channel(v):
     if not isinstance(v, str) or not re.fullmatch(r"#[a-z0-9_-]{1,80}", v):
         raise ValueError("must be a channel name such as #growth")
     return v
+
+
+def _planned(t):
+    """One planned test as typed by a person or sent by a client: only known fields, each in range."""
+    def whole(k, lo, hi):
+        v = t.get(k)
+        if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+            raise ValueError(f"{k} must be a whole number from {lo} to {hi}")
+        return v
+    if not isinstance(t, dict) or not re.fullmatch(r"P-[0-9]{2,4}", str(t.get("id"))):
+        raise ValueError("a planned test needs an id such as P-09")
+    name = " ".join(str(t.get("name") or "").split())
+    if not 3 <= len(name) <= 120:
+        raise ValueError("a test needs a name of 3 to 120 characters")
+    if t.get("surface") not in D.TRAFFIC:
+        raise ValueError("unknown surface")
+    try:
+        start = schedule.iso(schedule.day(str(t.get("start"))))
+    except (ValueError, TypeError):
+        raise ValueError("start must be a date such as 2027-01-04") from None
+    if not "2020-01-01" <= start <= "2099-12-31":
+        raise ValueError("start is out of range")
+    return {"id": t["id"], "name": name, "surface": t["surface"], "start": start, "value": whole("value", 1, 5), "share": whole("share", 10, 100), "arms": whole("arms", 2, 5),
+            "mde": _number(0.01, 1)(t.get("mde")), "baseline": _number(0.001, 0.9)(t.get("baseline")), "status": "planned", "pinned": t.get("pinned") is True}
 
 
 SETTING_CHECKS = {"sync_hour": _hour, "srm_p": _number(1e-6, 0.05), "guardrail_alpha": _number(0.001, 0.2), "guardrail_tau2": _number(1e-6, 1),
@@ -127,6 +152,14 @@ def platform_rows():
                 k = (calendar.timegm(time.strptime(r["date"], "%Y-%m-%d")) - calendar.timegm(time.strptime(e["start"], "%Y-%m-%d"))) // 86400
                 if r["variant"] != e["variants"][0] and bug["from"] <= k <= bug["to"]:
                     keep = 1 - bug["lost"]
+                    lost = r["users"] - int(r["users"] * keep)
+                    gone = r["conversions"] - int(r["conversions"] * keep)
+                    for dim in r["seg"].values():  # they were all on phones; the other segments lose their share
+                        part = {"Mobile": 1.0, "Desktop": 0.0} if "Mobile" in dim else {k: u / r["users"] for k, (u, _) in dim.items()}
+                        for k in dim:
+                            dim[k] = [dim[k][0] - round(lost * part[k]), dim[k][1] - round(gone * part[k])]
+                    for f in ("pre", "pre_sq", "pre_conv", "pre_rev"):
+                        r[f] = round(r[f] * keep, 2)
                     for f in ("users", "conversions", "add_to_cart", "refunds"):
                         r[f] = int(r[f] * keep)
                     r["revenue"], r["revenue_sq"] = round(r["revenue"] * keep, 2), round(r["revenue_sq"] * keep, 2)
@@ -221,14 +254,24 @@ class Service:
         days = sorted({r["date"] for r in win})
         tot = A.totals(win, e["variants"])
         counts = [tot[v]["users"] for v in e["variants"]]
-        srm = S.srm(counts, e["weights"])
+        srm = S.srm(counts, A.expected_split(e, win))
         g = self.guardrail(e, win)
         rec = {"id": f"{eid}:{day}", "exp": eid, "date": day, "day": len(days), "users": counts, "srm_p": srm["p"], **g}
         self.s.put("check", rec["id"], rec)
         now = self.s.clock()
+        where = segments.analyse(e, win, D.SETTINGS, A.expected_split(e, win))
+        plan = A.looks(e, A.cumulative(e, win), tot, S.sample_size(e["baseline"], e["mde"], D.SETTINGS["alpha"], D.SETTINGS["power"])) if win else None
+        at = next((x for x in plan["done"] if x["day"] == len(days)), None) if plan else None
+        if at:
+            rec["look"] = at
+            self.audit.record("system", "look.taken", eid, {"look": at["look"], "z": round(at["z"], 3), "bound": round(at["bound"], 3), "crossed": at["crossed"]})
+            if at["crossed"]:
+                key = f"look:{eid}:{x['restarts']}"
+                self.s.put("alert", key, {"id": key, "exp": eid, "kind": "look", "raised_at": fmt(now), "day": len(days), **at}, status="open")
+                self.notify(f"{eid} {e['name']}: past its boundary at look {at['look']} on day {len(days)} (z = {at['z']:.2f}, boundary {at['bound']:.2f}). It can be stopped and decided now.", f"alert:{key}")
         if srm["p"] < self.s.setting("srm_p") and not self.s.get("alert", f"srm:{eid}:{x['restarts']}"):
             self.s.put("alert", f"srm:{eid}:{x['restarts']}", {"id": f"srm:{eid}:{x['restarts']}", "exp": eid, "kind": "srm", "raised_at": fmt(now), "day": len(days),
-                                                             "counts": counts, "expected": [round(v) for v in srm["expected"]], "p": srm["p"]}, status="open")
+                                                             "counts": counts, "expected": [round(v) for v in srm["expected"]], "p": srm["p"], "where": where and where["split_source"]}, status="open")
             self.notify(f"{eid} {e['name']}: traffic split broken on day {len(days)} ({counts[0]:,} vs {counts[1]:,}, p = {srm['p']:.1e}). "
                         "Results can't be read; pause it and find the cause.", f"alert:srm:{eid}:{x['restarts']}")
         if g["harmed"] and not self.s.get("alert", f"guardrail:{eid}"):
@@ -324,17 +367,22 @@ class Service:
             self.jobs.enqueue("analysis.run", {"exp": eid, "reason": "stopped on a guardrail"}, key=f"analysis:{eid}:stop")
 
     # ---------------------------------------------------------------- analysis and decision
+    def analysis(self, eid, status=None, early=False):
+        """The analysis of an experiment on its current window. status: read it as if it were stopped now."""
+        x = self.s.get("exp", eid)
+        e = dict(self.experiments[eid], status=status or ("running" if x["_status"] in ("running", "paused") else "stopped"))
+        win = self.window(eid)
+        e["days"], e["start"] = len({r["date"] for r in win}), x["window_start"]
+        if early:
+            e["planned_days"] = e["days"]  # stopped on purpose: a guardrail or a planned look decides, not the sample
+        return e, A.analyse(e, win, settings=dict(D.SETTINGS, guardrail_tolerance=self.s.setting("guardrail_tolerance")))
+
     def _analyse(self, p):
         eid = p["exp"]
         done = self.s.get("decision", eid)
         if done is not None:  # the job ran before and its worker died: never reset a decision already in review
             return {"exp": eid, "verdict": done["verdict"]}
-        e = dict(self.experiments[eid], status="stopped")
-        win = self.window(eid)
-        e["days"] = len({r["date"] for r in win})
-        if p["reason"].startswith("stopped"):
-            e["planned_days"] = e["days"]  # stopped on purpose: the guardrail decides, not the sample
-        a = A.analyse(e, win, settings=dict(D.SETTINGS, guardrail_tolerance=self.s.setting("guardrail_tolerance")))
+        e, a = self.analysis(eid, "stopped", early=p["reason"].startswith("stopped"))
         if p["reason"].startswith("stopped") and any(g["harmed"] for g in a["guardrails"]):
             a["verdict"], a["label"] = "dont_ship", A.VERDICTS["dont_ship"]
             a["why"] = ("Stopped early because the refund rate rose past the tolerance. The always-valid test allows stopping "
@@ -361,6 +409,16 @@ class Service:
         except Exception as err:  # noqa: BLE001
             log.warning("no draft", extra={"ctx": {"exp": e["id"], "error": f"{type(err).__name__}: {err}"[:300]}})
             return None
+
+    def withdraw(self, user, eid):
+        """The analyst takes a submission back before anyone has signed it."""
+        self._require(user, "decision.submit")
+        with self.s.tx():
+            d = self.s.get("decision", eid)
+            if d is None or d["_status"] != "awaiting sign-off":
+                raise ValueError("already signed, or never submitted")
+            self._save("decision", dict(d, submitted_by=None, submitted_at=None), "awaiting analyst")
+            self.audit.record(user, "decision.withdrawn", eid, {"verdict": d["verdict"]}, self._role(user))
 
     def submit(self, user, eid):
         self._require(user, "decision.submit")
@@ -400,6 +458,64 @@ class Service:
         self._save("decision", dict(d, posted_at=fmt(self.s.clock())), "posted")
         return {"exp": p["exp"]}
 
+    # ---------------------------------------------------------------- the year and the calendar
+    def portfolio(self, alpha=0.05):
+        """alpha is a what-if: the total if only tests with p under it had shipped. The holdout measured what did ship."""
+        if not 0.0001 <= alpha <= 0.5:
+            raise ValueError("alpha must be between 0.0001 and 0.5")
+        archive = [{k: v for k, v in t.items() if k != "truth"} for t in D.ARCHIVE]
+        live_ids = [t["id"] for t in portfolio.program(archive)["tests"] if t["shipped"]]
+        return dict(portfolio.program(archive, alpha), holdout=portfolio.holdout(D.holdout_quarters(live_ids)))
+
+    def overlaps(self):
+        return overlap.analyse(D.EXPERIMENTS, D.overlaps())
+
+    def design(self, baseline, mde, looks=1, alpha=0.05, power=0.8):
+        if baseline * (1 + mde) >= 1:
+            raise ValueError("that lift would take conversion past 100%")
+        d, n = sequential.design(looks, alpha, power), S.sample_size(baseline, mde, alpha, power)
+        return dict(d, users=n, at_most=math.ceil(n * d["inflation"]), on_average=math.ceil(n * d["average"]))
+
+    def running_tests(self):
+        """Tests already in the field, as fixed blocks for the calendar."""
+        out = []
+        for x in self.s.list("exp", limit=None):
+            if x["_status"] in ("running", "paused"):
+                e = self.experiments[x["id"]]
+                out.append({"id": x["id"], "name": e["name"], "surface": e["area"], "start": x["window_start"], "value": 0, "share": 100, "mde": e["mde"], "arms": len(e["variants"]),
+                            "baseline": e["baseline"], "status": "running", "days": max(x["planned_days"], (x.get("extended") or {}).get("until_day", 0))})
+        return out
+
+    def plan(self):
+        p = self.s.get("plan", "main") or {"tests": D.PLAN, "_version": 0}
+        tests, today = self.running_tests() + p["tests"], iso(self.s.clock())
+        return {"version": p["_version"], "today": today, "tests": tests, "traffic": D.TRAFFIC, "freezes": D.FREEZES, "wary": D.WARY,
+                "conflicts": schedule.conflicts(tests, D.TRAFFIC, D.FREEZES, today, D.WARY)}
+
+    def save_plan(self, user, tests, version):
+        """Saves only over the version the person was looking at, so two planners can't erase each other's moves."""
+        self._require(user, "plan.edit")
+        clean = [_planned(t) for t in tests]
+        if len(clean) > 60 or len({t["id"] for t in clean}) != len(clean):
+            raise ValueError("a plan holds up to 60 tests, each with its own id")
+        with self.s.tx():
+            now = self.s.get("plan", "main")
+            if version != (now["_version"] if now else 0):
+                raise Conflict("plan")
+            self.s.put("plan", "main", {"tests": clean})
+            self.audit.record(user, "plan.saved", "plan", {"tests": len(clean), "version": version + 1}, self._role(user))
+        return self.plan()
+
+    def auto_plan(self, user, tests=None):
+        """A proposal, not a change: nothing is saved until someone saves it."""
+        self._require(user, "plan.edit")
+        now = self.plan()
+        mine = self.running_tests() + ([_planned(t) for t in tests] if tests is not None else [t for t in now["tests"] if t["status"] == "planned"])
+        if len(mine) > 60:
+            raise ValueError("a plan holds up to 60 tests")
+        out = schedule.autoplan(mine, D.TRAFFIC, D.FREEZES, now["today"])
+        return {"tests": out, "conflicts": schedule.conflicts(out, D.TRAFFIC, D.FREEZES, now["today"], D.WARY)}
+
     # ---------------------------------------------------------------- admin
     def error_action(self, user, job_id, what):
         self._require(user, "errors.manage")
@@ -427,7 +543,7 @@ def at(d, h, m=0):
     return calendar.timegm((2026, 12, d, h, m, 0))
 
 
-def demo_run():
+def demo_run(store=None):
     """Three weeks with a fake clock. Each morning at 06:00 yesterday's rows are synced for every
     running experiment (the platform times out once on Sat 5 Dec and the job retries).
     E-108's split breaks on its fifth day: the sync on Mon 7 Dec raises the alert, Ana pauses it
@@ -442,7 +558,9 @@ def demo_run():
     logs.setup()
     clock = [float(T0)]
     adapters = {k: Mock(k) for k in ENV}
-    svc = Service(Store(clock=lambda: clock[0]), adapters)
+    store = store or Store()
+    store.clock = lambda: clock[0]
+    svc = Service(store, adapters)
     # rows the platform already holds from before the demo
     for eid, rows in svc.source.items():
         for r in rows:

@@ -4,7 +4,7 @@ Lift reads experiment exports from GrowthBook, Optimizely or GA4 and decides wha
 
 **Live demo: https://sibrahimpa1.github.io/ab-test-analyst/**
 
-The demo is a made-up outdoor-gear store, Fernwood Outdoor, with seven experiments. Each was simulated with a known truth: a real win, a broken traffic split, a test stopped on a peek, a novelty effect that fades, a lift that comes with more refunds, a three-image test with no real winner, and one still running. Switch between Ana (analyst) and Jonah (Head of Growth) at the top right. You can:
+The demo is a made-up outdoor-gear store, Fernwood Outdoor, with nine experiments. Each was simulated with a known truth: a real win, an early stop on a planned look, a ramp-up that makes a losing change look like a winner, a broken traffic split, a test stopped on a peek, a novelty effect that fades, a lift that comes with more refunds, a three-image test with no real winner, and one still running. Switch between Ana (analyst) and Jonah (Head of Growth) at the top right. You can:
 - read each experiment like an article: the verdict, the checks, the effect with its interval, and the memo;
 - drag "If you had stopped on" to see what a dashboard would have said on each day, next to what a peeking-safe test says;
 - see Claude's memos that were held back, and why;
@@ -20,6 +20,13 @@ The demo is a made-up outdoor-gear store, Fernwood Outdoor, with seven experimen
 - **Peeking.** A test stopped before its planned sample is sent back to keep running. The page shows the dashboard's p-value for every day, and an always-valid p-value from a mixture sequential test, which stays correct however often you look.
 - **Novelty.** The lift in the first week is compared with the lift after it. If the later interval includes zero, the effect didn't last.
 - **Many comparisons.** Every variant is compared with control on conversion and revenue per visitor, and the p-values are Holm-adjusted. A single lucky comparison can't pass as a win.
+- **Planned looks.** A test can be read on set days and stopped early when it is past a boundary (Lan-DeMets, O'Brien-Fleming type). Four looks still give five false wins in a hundred, not the eleven or more that four plain p-values give.
+- **Less noise.** Visits in the 28 days before the test explain part of who buys; CUPED takes that part out and narrows the interval.
+- **Traffic mix.** When the split was ramped up during the test, days are compared like for like, so a busy season can't pass as a lift (Simpson's paradox).
+- **Segments.** Effects by device, customer and market, corrected for how many were looked at and shrunk toward the overall effect. When the split is broken, it names the segment where users went missing.
+- **Overlapping tests.** For two tests that shared visitors, whether one changed the other's effect.
+- **The year.** Shipped lifts added up as claimed, and as expected once the winner's curse is taken out, next to a holdout group.
+- **The calendar.** Planned tests against traffic, freezes and each other, with an automatic plan that breaks no rule. Saving over someone else's changes is refused.
 - **Guardrails.** The refund rate must not be significantly worse by more than the tolerance.
 - **A verdict by rules.** The rules run in a fixed order and the first one that applies decides. The model never chooses the verdict.
 - **Checked memos.** The memo must state the same verdict, and every number in it must come from the analysis. It must name what decided the verdict (the split, the refund rate, the first week), and it may not overclaim ("proves", "guaranteed"). If it fails, a plain memo written by code is used instead, and the held-back draft is shown with the reasons.
@@ -35,7 +42,7 @@ python -m lift site    # rebuild the live demo
 pip install -r requirements.txt && python -m pytest -q
 ```
 
-Python 3.9+ with the standard library: every statistic is implemented in `lift/stats.py` and tested against textbook values. The tests also use Node.js, to check that the planner in the page gives the same answers as Python. No API key is needed: Claude's memos are recorded in `lift/recorded.json`. With `LIFT_LIVE=1` and `ANTHROPIC_API_KEY`, `lift/live.py` asks Claude for a memo from the analysis (never from the raw data), and the same checks apply. For real use, read the experiment export from GrowthBook's API or a GA4/BigQuery query, and post to a Slack webhook (see `.env.example`).
+Python 3.9+ with the standard library: every statistic is implemented in `lift/stats.py` and tested against textbook values. The tests also use Node.js, to check that the maths in the page gives the same answers as Python. No API key is needed: Claude's memos are recorded in `lift/recorded.json`. With `LIFT_LIVE=1` and `ANTHROPIC_API_KEY`, `lift/live.py` asks Claude for a memo from the analysis (never from the raw data), and the same checks apply. For real use, read the experiment export from GrowthBook's API or a GA4/BigQuery query, and post to a Slack webhook (see `.env.example`).
 
 ## The service
 
@@ -62,7 +69,9 @@ curl -H "X-User: ana" localhost:8011/api/experiments
 |---|---|
 | `GET /api/experiments`, `/api/experiments/{id}/checks`, `/api/decisions`, `/api/alerts` | everyone |
 | `POST /api/experiments/{id}/pause` | analyst, Head of Growth |
-| `POST /api/experiments/{id}/restart`, `/api/decisions/{id}/submit` | analyst |
+| `GET /api/experiments/{id}/analysis`, `/api/overlaps`, `/api/portfolio`, `/api/plan`, `/api/design` | everyone |
+| `PUT /api/plan`, `POST /api/plan/auto` | analyst, Head of Growth |
+| `POST /api/experiments/{id}/restart`, `/api/decisions/{id}/submit`, `/api/decisions/{id}/withdraw` | analyst |
 | `POST /api/experiments/{id}/stop`, `/api/decisions/{id}/sign` | Head of Growth |
 | `POST /api/sync` | analyst, admin |
 | `POST /api/errors/{job}/retry`, `/drop`, `PUT /api/settings/{key}` | admin |
@@ -77,10 +86,11 @@ curl -H "X-User: ana" localhost:8011/api/experiments
 | Analysis | `lift/analysis.py` | The checks for one experiment, the comparisons, and the verdict by fixed rules |
 | Memo | `lift/memo.py` | The memo checks, and the plain memo written by code when Claude's is held back |
 | Review | `lift/review.py` | Submit, sign off or overrule with a reason, post once |
-| Data | `lift/data.py` | Seven experiments simulated day by day with a known truth |
+| Planned looks, segments, overlaps, the year, the calendar | `lift/sequential.py`, `segments.py`, `overlap.py`, `portfolio.py`, `schedule.py` | One question each, answered in code |
+| Data | `lift/data.py` | Nine experiments simulated day by day with a known truth |
 | Service | `lift/service.py`, `lift/api.py` | Daily sync, split and guardrail checks while a test runs, pause, restart, stop, sign-off and the Slack post as jobs, roles and audit |
 | Evals | `lift/evals.py` | Verdicts against the truth, planted memo mistakes caught, workflow guardrails |
-| Planner | `web/planner.js` | The page's sample size and power; `tests/test_parity.py` requires the same results as Python |
+| Browser maths | `web/planner.js`, `web/engine.js` | Sample size, planned looks, the year and the calendar in the page; `tests/test_parity.py` requires the same results as Python |
 
 ## Design choices
 

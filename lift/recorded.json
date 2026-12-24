@@ -1,5 +1,9 @@
 {
   "_about": "Decision memos Claude wrote from each analysis, replayed offline. Some contain mistakes on purpose; lift/memo.py must catch each one (see evals.py).",
+  "E-099": {"verdict": "ship", "headline": "Ship the size guide: past the line at the second look",
+    "body": "At the second of the planned looks, on day 14, conversion was up +14.7% (from 3.28% to 3.76%). That is past the boundary set before the test started, so stopping early is sound. The traffic split was clean and refunds are not worse. Lifts measured at an early stop tend to run high, so plan with less than this."},
+  "E-100": {"verdict": "dont_ship", "headline": "Gift wrapping cost orders; the totals hide it",
+    "body": "The totals show +13.4%, but most control visitors came before the holiday rush and most gift-wrap visitors during it, because the split changed along the way. Compared day by day, conversion fell -8.0% (from 3.86% to 3.55%, p = 0.001). Don't ship it."},
   "E-101": {"verdict": "ship", "headline": "Ship “Complete order”: more orders, nothing broken",
     "body": "Changing the final button from “Pay now” to “Complete order” lifted conversion by +11.0% (from 3.14% to 3.42%, p = 0.001) over 28 days, with 84,480 users per variant. Revenue per visitor rose +6.8%. The traffic split was clean and the refund rate is not significantly worse. Recommend shipping to everyone."},
   "E-102": {"verdict": "invalid", "headline": "Don't read the banner test: the traffic split is broken",

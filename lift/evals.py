@@ -1,11 +1,31 @@
 """Experiments generated with a known truth: the rules must reach it. Memos with planted
 mistakes: the checks must catch them. Then the workflow's guardrails."""
-from . import analysis as A, memo as M
+import math
+
+from . import analysis as A, data as D, memo as M, overlap, portfolio, schedule
 from .data import EXPERIMENTS
 from .review import Board, ReviewError
 
 PLANTED_MEMOS = {"E-101": "a lift the analysis doesn't show", "E-103": "calls an early peek a win",
                  "E-105": "leaves out the guardrail that decided it", "E-106": "names a winner the corrected test doesn't support"}
+
+
+def engine():
+    """The planted patterns are found, and nothing is found where nothing was planted."""
+    by = {e["id"]: A.analyse(e) for e in EXPERIMENTS}
+    differs = {(i, g["dim"]) for i, a in by.items() for g in a["segments"]["groups"] if g["differs"]}
+    source = {i: a["segments"]["split_source"]["level"] for i, a in by.items() if a["segments"]["split_source"]}
+    p = portfolio.program(D.ARCHIVE)
+    truth = math.prod(1 + t["truth"] for t in p["tests"] if t["shipped"]) - 1
+    hold = portfolio.holdout(D.holdout_quarters([t["id"] for t in p["tests"] if t["shipped"]]))[-1]["res"]
+    plan = schedule.autoplan(D.PLAN, D.TRAFFIC, D.FREEZES, "2026-12-22")
+    return {"only_the_planted_segment_differs": differs == {("E-101", "Device")}, "split_traced_to_the_bots": source == {"E-102": "Desktop"} or source == {"E-102": "New"},
+            "only_the_planted_interaction_found": {(x["a"], x["b"]) for x in overlap.analyse(EXPERIMENTS, D.overlaps()) if x["found"]} == set(D.INTERACTS),
+            "early_stop_on_a_planned_look_counts": by["E-099"]["verdict"] == "ship" and by["E-103"]["verdict"] == "keep_running",
+            "reversal_from_a_ramp_caught": by["E-100"]["mix"]["pooled"]["rel"] > 0 > by["E-100"]["primary"]["res"]["rel"],
+            "expected_total_beats_claimed": abs(p["expected"] - truth) < abs(p["claimed"] - truth),
+            "holdout_contradicts_the_claim": not portfolio.agree(p["claimed"], hold) and portfolio.agree(p["expected"], hold),
+            "auto_plan_breaks_no_rule": not schedule.conflicts(plan, D.TRAFFIC, D.FREEZES, "2026-12-22")}
 
 
 def run():
@@ -62,5 +82,6 @@ def run():
     b.publish("E-106", "ana")
     g["override_is_visible_in_post"] = "differs from the analysis" in b.slack.posts[-1]["text"]
     g["held_back_memo_never_posted"] = all("Summit is the winner" not in p["text"] for p in b.slack.posts)
-    ok = all(v["ok"] for v in verdicts) and all(m["ok"] for m in memos) and all(g.values())
-    return {"verdicts": verdicts, "memos": memos, "guards": g, "ok": ok}
+    found = engine()
+    ok = all(found.values()) and all(v["ok"] for v in verdicts) and all(m["ok"] for m in memos) and all(g.values())
+    return {"verdicts": verdicts, "memos": memos, "guards": g, "engine": found, "ok": ok}

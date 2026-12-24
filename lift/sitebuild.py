@@ -78,7 +78,7 @@ def build(out=ROOT / "site" / "index.html"):
     html = (WEB / "index.html").read_text()
     data = json.dumps(tidy(payload()), separators=(",", ":"), ensure_ascii=False, default=float).replace("</", "<\\/")
     for key, val in (("/*CSS*/", (WEB / "style.css").read_text()), ("/*DATA*/", "window.LIFT = " + data + ";"),
-                     ("/*PLANNER*/", (WEB / "planner.js").read_text()), ("/*APP*/", (WEB / "app.js").read_text())):
+                     ("/*PLANNER*/", (WEB / "planner.js").read_text()), ("/*ENGINE*/", (WEB / "engine.js").read_text()), ("/*APP*/", (WEB / "app.js").read_text())):
         html = html.replace(key, val)
     scripts = [base64.b64encode(hashlib.sha256(m.encode()).digest()).decode() for m in re.findall(r"<script>(.*?)</script>", html, re.S)]
     csp = ("default-src 'none'; script-src " + " ".join(f"'sha256-{h}'" for h in scripts) +

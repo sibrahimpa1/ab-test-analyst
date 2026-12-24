@@ -153,3 +153,54 @@ def holm(pvalues, alpha=0.05):
         else:
             break
     return {"adjusted": adj, "significant": keep}
+
+
+def effect(mc, mt, vc, vt, alpha=0.05):
+    """Difference and relative lift from two means and the variances of those means."""
+    se, diff, zc = math.sqrt(vc + vt), mt - mc, z_for(1 - alpha / 2)
+    z = diff / se if se else 0.0
+    rel = diff / mc if mc else 0.0
+    se_rel = math.sqrt(vt / mc ** 2 + mt ** 2 * vc / mc ** 4) if mc else 0.0
+    return {"control": mc, "treatment": mt, "diff": diff, "ci": [diff - zc * se, diff + zc * se], "rel": rel,
+            "rel_ci": [rel - zc * se_rel, rel + zc * se_rel], "z": z, "p": two_sided(z), "se": se, "beat": phi(z)}
+
+
+def stratified(strata, alpha=0.05):
+    """Treatment against control compared inside each stratum (a day, a device), then combined with
+    Mantel-Haenszel weights. Right when the split or the traffic changed along the way; a pooled
+    comparison then mixes who came when into the effect (Simpson's paradox).
+    strata: [(n_control, mean, variance, n_treatment, mean, variance)]."""
+    strata = [s for s in strata if s[0] > 1 and s[3] > 1]
+    w = [s[0] * s[3] / (s[0] + s[3]) for s in strata]
+    total = sum(w)
+    if not total:
+        return proportion(0, 0, 0, 0, alpha)
+    mc = sum(k * s[1] for k, s in zip(w, strata)) / total
+    mt = sum(k * s[4] for k, s in zip(w, strata)) / total
+    vc = sum(k * k * s[2] / s[0] for k, s in zip(w, strata)) / total ** 2
+    vt = sum(k * k * s[5] / s[3] for k, s in zip(w, strata)) / total ** 2
+    return effect(mc, mt, vc, vt, alpha)
+
+
+def cuped(c, t, alpha=0.05):
+    """CUPED: subtract the part of the metric that a pre-test covariate already explains.
+    c and t hold n and the sums of y, y², x, x² and xy. The covariate is fixed before anyone sees a
+    variant, so the estimate stays unbiased and only its noise shrinks."""
+    def moments(g):
+        n = g["n"]
+        my, mx = g["y"] / n, g["x"] / n
+        return n, my, mx, g["yy"] / n - my * my, g["xx"] / n - mx * mx, g["xy"] / n - my * mx
+    if min(c["n"], t["n"]) < 2:
+        return None
+    nc, yc, xc, vyc, vxc, cc = moments(c)
+    nt, yt, xt, vyt, vxt, ct = moments(t)
+    vx = (nc * vxc + nt * vxt) / (nc + nt)
+    if vx <= 0:
+        return None
+    theta = (nc * cc + nt * ct) / (nc + nt) / vx
+    mx = (nc * xc + nt * xt) / (nc + nt)
+    adj = [(v + theta ** 2 * x - 2 * theta * k) / n for v, x, k, n in ((vyc, vxc, cc, nc), (vyt, vxt, ct, nt))]
+    raw = vyc / nc + vyt / nt
+    out = effect(yc - theta * (xc - mx), yt - theta * (xt - mx), max(0.0, adj[0]), max(0.0, adj[1]), alpha)
+    out["reduction"] = max(0.0, 1 - sum(adj) / raw) if raw else 0.0
+    return out

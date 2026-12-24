@@ -33,6 +33,17 @@ def allowed(a, e):
         nums += [a["novelty"]["early"] * 100, a["novelty"]["late"] * 100] + [x * 100 for x in a["novelty"]["late_ci"]]
     if a["series"]:
         ps.append(a["series"][-1]["seq_p"])
+    if a.get("mix"):
+        nums += [a["mix"][k]["rel"] * 100 for k in ("pooled", "same")]
+        ps += [a["mix"][k]["p"] for k in ("pooled", "same")]
+    nums += [round(x) for x in a["checks"][0]["detail"]["expected"]]
+    for c in a["checks"]:
+        if c["id"] == "balance":
+            nums += [c["detail"]["control"], c["detail"]["treatment"], 28]
+            ps.append(c["detail"]["p"])
+    if a.get("looks"):
+        done = a["looks"]["done"]
+        nums += [x[k] for x in done for k in ("z", "bound", "look", "day")] + [a["looks"]["planned"]] + [x["rel"] * 100 for x in done]
     nums += [a["have"], a["need"], a["days"], e["planned_days"], e["mde"] * 100, a["checks"][1]["detail"]["power"] * 100, len(a["comparisons"])]
     nums += [a["totals"][v]["users"] for v in e["variants"]] + [100 * w / sum(e["weights"]) for w in e["weights"]]
     return nums, ps
@@ -71,6 +82,8 @@ def check(memo, a, e):
         problems.append("Doesn't mention the refund rate, the guardrail that decided this.")
     if a["novelty"] and a["novelty"]["faded"] and not re.search(r"first week|novelty", text, re.I):
         problems.append("Doesn't mention that the lift faded after the first week.")
+    if a.get("mix") and a["mix"]["moved"] and not re.search(r"day by day|same days|split changed", text, re.I):
+        problems.append("Doesn't mention that the split changed, which is why the totals mislead.")
     if OVERCLAIM.search(text):
         problems.append(f"Overclaims: “{OVERCLAIM.search(text).group(0)}”.")
     return problems

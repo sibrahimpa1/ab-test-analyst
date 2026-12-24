@@ -11,6 +11,11 @@ a bearer token (LIFT_TOKENS), or X-User when LIFT_TRUST_HEADER=1 behind an SSO p
     GET  /api/decisions, /api/alerts
     POST /api/decisions/{id}/submit              analyst
     POST /api/decisions/{id}/sign {decision, reason}   Head of Growth; an override needs a reason
+    POST /api/decisions/{id}/withdraw            analyst, before anyone has signed
+    GET  /api/experiments/{id}/analysis          checks, looks, segments and verdict on today's data
+    GET  /api/overlaps, /api/portfolio?alpha=    interactions between tests; the year, claimed and expected
+    GET  /api/plan, PUT /api/plan {tests, version}, POST /api/plan/auto    the calendar and its conflicts
+    GET  /api/design?baseline=&mde=&looks=       sample size and boundaries for a test with planned looks
     POST /api/sync, /api/worker/run              analyst or admin; both also run on their own
     GET  /api/jobs, /api/errors, /api/audit, /api/logs, /api/integrations
     POST /api/errors/{job}/retry|drop, PUT /api/settings/{key}
@@ -25,7 +30,7 @@ import time
 from typing import Any, Optional
 
 try:
-    from fastapi import Depends, FastAPI, HTTPException, Request
+    from fastapi import Depends, FastAPI, HTTPException, Query, Request
     from fastapi.responses import JSONResponse
     from pydantic import BaseModel, ConfigDict, Field
 except ImportError:  # pragma: no cover
@@ -55,6 +60,13 @@ if FastAPI:
     class Sign(Body):
         decision: Optional[str] = Field(None, max_length=40)
         reason: str = Field("", max_length=1000)
+
+    class Plan(Body):
+        tests: list = Field(max_length=60)
+        version: int = Field(ge=0)
+
+    class Draft(Body):
+        tests: Optional[list] = Field(None, max_length=60)
 
     class Setting(Body):
         value: Any
@@ -168,6 +180,35 @@ def make_app(svc, auth, worker=None):
     def checks(eid: str, user: str = may("read")):
         return svc.checks(eid)
 
+    @app.get("/api/experiments/{eid}/analysis")
+    def analysis(eid: str, user: str = may("read")):
+        return svc.analysis(eid)[1]
+
+    @app.get("/api/overlaps")
+    def overlaps(user: str = may("read")):
+        return svc.overlaps()
+
+    @app.get("/api/portfolio")
+    def year(alpha: float = Query(0.05, ge=0.0001, le=0.5), user: str = may("read")):
+        return svc.portfolio(alpha)
+
+    @app.get("/api/plan")
+    def plan(user: str = may("read")):
+        return svc.plan()
+
+    @app.put("/api/plan")
+    def save_plan(body: Plan, user: str = Depends(caller)):
+        return svc.save_plan(user, body.tests, body.version)
+
+    @app.post("/api/plan/auto")
+    def auto_plan(body: Draft = Draft(), user: str = Depends(caller)):
+        return svc.auto_plan(user, body.tests)
+
+    @app.get("/api/design")
+    def design(baseline: float = Query(gt=0, lt=1), mde: float = Query(ge=0.005, le=1), looks: int = Query(1, ge=1, le=10), alpha: float = Query(0.05, ge=0.001, le=0.2),
+               power: float = Query(0.8, ge=0.5, le=0.99), user: str = may("read")):
+        return svc.design(baseline, mde, looks, alpha, power)
+
     @app.post("/api/experiments/{eid}/{what}")
     def act(eid: str, what: str, body: Act = Act(), user: str = may("read")):
         if what not in ("pause", "restart", "stop"):
@@ -182,6 +223,11 @@ def make_app(svc, auth, worker=None):
     @app.post("/api/decisions/{eid}/submit")
     def submit(eid: str, user: str = Depends(caller)):
         svc.submit(user, eid)
+        return svc.s.get("decision", eid)
+
+    @app.post("/api/decisions/{eid}/withdraw")
+    def withdraw(eid: str, user: str = Depends(caller)):
+        svc.withdraw(user, eid)
         return svc.s.get("decision", eid)
 
     @app.post("/api/decisions/{eid}/sign")

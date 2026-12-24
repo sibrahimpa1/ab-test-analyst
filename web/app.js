@@ -73,9 +73,9 @@
     var v = it.e.variants; if (v.length !== 2) return "";
     var d = it.daily, W = 700, H = 130, L = 46, B = 22, T = 8, n = d.length;
     var shares = d.map(function (x) { return x.v[v[1]].users / (x.v[v[0]].users + x.v[v[1]].users); });
-    var lo = 0.46, hi = 0.54, X = function (k) { return L + (W - L - 10) * k / Math.max(1, n - 1); }, Y = function (s) { return T + (H - T - B) * (1 - (s - lo) / (hi - lo)); };
+    var lo = Math.min(0.46, Math.min.apply(null, shares) - 0.02), hi = 0.54, X = function (k) { return L + (W - L - 10) * k / Math.max(1, n - 1); }, Y = function (s) { return T + (H - T - B) * (1 - (s - lo) / (hi - lo)); };
     var g = '<svg viewBox="0 0 ' + W + " " + H + '" width="100%">';
-    [0.47, 0.5, 0.53].forEach(function (s) { g += '<line x1="' + L + '" x2="' + (W - 10) + '" y1="' + Y(s) + '" y2="' + Y(s) + '" stroke="' + (s === 0.5 ? "#1b1714" : "#e2cfbd") + '"/><text x="' + (L - 6) + '" y="' + (Y(s) + 4) + '" text-anchor="end">' + (s * 100).toFixed(0) + "%</text>"; });
+    (lo < 0.4 ? [0.1, 0.3, 0.5] : [0.47, 0.5, 0.53]).forEach(function (s) { g += '<line x1="' + L + '" x2="' + (W - 10) + '" y1="' + Y(s) + '" y2="' + Y(s) + '" stroke="' + (s === 0.5 ? "#1b1714" : "#e2cfbd") + '"/><text x="' + (L - 6) + '" y="' + (Y(s) + 4) + '" text-anchor="end">' + (s * 100).toFixed(0) + "%</text>"; });
     g += '<polyline points="' + shares.map(function (s, k) { return X(k) + "," + Y(s); }).join(" ") + '" fill="none" stroke="' + (it.a.checks[0].ok ? "#0b7a4b" : "#6b3fa0") + '" stroke-width="2"/></svg>';
     return '<div class="figure"><h3>Share of users in ' + esc(v[1]) + ", by day</h3>" + g + '<div class="cap">' + esc(it.a.checks[0].text) + "</div></div>";
   }
