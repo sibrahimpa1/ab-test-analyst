@@ -4,7 +4,7 @@ A results desk for A/B tests. Lift reads experiment exports, checks whether a re
 
 **[Live demo](https://sibrahimpa1.github.io/ab-test-analyst/)**, with a made-up outdoor-gear store and simulated tests whose true effect is known.
 
-![The desk: tests waiting for a decision, and every result with its interval, checks and status](docs/screenshots/experiments.png)
+![The overview: what is running, what waits for a decision, and what the year added up to](docs/screenshots/overview.png)
 
 ## What it does
 
@@ -20,7 +20,7 @@ A results desk for A/B tests. Lift reads experiment exports, checks whether a re
 
 | | |
 |---|---|
-| ![A test stopped after five days: the verdict, the memo and the failed checks](docs/screenshots/peeking.png) | ![The test calendar with its conflicts](docs/screenshots/calendar.png) |
+| ![One test: its gauge, memo, decision and checks](docs/screenshots/test.png) | ![The test calendar with its conflicts](docs/screenshots/calendar.png) |
 | ![The year: claimed, expected and holdout](docs/screenshots/portfolio.png) | ![The planner with four planned looks](docs/screenshots/planner.png) |
 
 ## Run it
@@ -65,4 +65,4 @@ For your own data, create a token per person with `python -m lift token ana` and
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The store, people and experiments are made up.
+MIT, see [LICENSE](LICENSE). The page carries the Inter typeface ([OFL](web/fonts/inter-LICENSE.txt)) and Lucide icons ([ISC](web/icons-LICENSE.txt)). The store, people and experiments are made up.

@@ -1,7 +1,7 @@
 /* Shared by every view: formatting, state, permissions, and the actions. In the demo an action
    changes the data in this page; on the service it calls the API and reads the page again. */
 var P = window.LiftPlanner, E = window.LiftEngine, D = window.LIFT;
-var S = { user: "ana", view: "registry", sub: "", id: null, stop: {}, seg: {}, q: "", verdict: "", alpha: 0.05, sign: {}, pending: null, busy: false,
+var S = { user: "ana", view: "registry", sub: "", id: null, stop: {}, seg: {}, q: "", show: "", alpha: 0.05, sign: {}, pending: null, busy: false,
   plan: { base: 3.2, mde: 8, surface: "Product page", share: 100, arms: 2, looks: 4, cuped: true, alpha: 0.05, power: 0.8, name: "", value: 3 } };
 var auth = { mode: null, token: null };
 
@@ -35,8 +35,24 @@ function stage(it) {
 }
 var STAGE = { running: "Running", paused: "Paused", submit: "To submit", sign: "To sign", signed: "Signed", posted: "Posted", reading: "Being read" };
 function verdictOf(it) { var d = it.decision; return d && d.decision ? d.decision : it.a.verdict; }
-function verdict(v) { return '<span class="v v-' + esc(v) + '">' + esc(D.verdicts[v]) + "</span>"; }
-function stamp(v) { return '<span class="stamp v-' + esc(v) + '">' + esc(D.verdicts[v]) + "</span>"; }
+var SHORT = { invalid: "Invalid", running: "Running" };
+var TONE = { ship: "good", dont_ship: "bad", keep_running: "warn", invalid: "bad", no_win: "", running: "accent" };
+var MARK = { ship: "circle-check", dont_ship: "circle-x", keep_running: "hourglass", invalid: "triangle-alert", no_win: "equal", running: "activity" };
+var STEP = { running: ["accent", "activity"], paused: ["warn", "pause"], submit: ["accent", "send"], sign: ["warn", "pen-line"], signed: ["", "badge-check"], posted: ["", "check"], reading: ["", "clock"] };
+
+/* ---------------------------------------------------------------- pieces every view uses */
+function badge(text, tone, icon) { return '<span class="badge ' + (tone || "") + '">' + (icon ? ico(icon) : "") + esc(text) + "</span>"; }
+function vname(v) { return (SHORT[v] || D.verdicts[v] || v).replace("'", "\u2019"); }
+function verdict(v) { return badge(vname(v), TONE[v], MARK[v]); }
+function stageBadge(st) { return badge(STAGE[st], STEP[st][0], STEP[st][1]); }
+function tile(icon, tone) { return '<span class="tile ' + (tone || "") + '">' + ico(icon) + "</span>"; }
+function chip(icon, text) { return '<h2 class="chip"><span class="ico">' + ico(icon) + "</span>" + esc(text) + "</h2>"; }
+function pageHead(title, sub, right) { return '<header class="head"><div class="grow"><h1>' + esc(title) + "</h1>" + (sub ? "<p>" + sub + "</p>" : "") + "</div>" + (right || "") + "</header>"; }
+function kpi(name, value, note, color) { return '<div class="card kpi"><div class="label"><span class="pip" style="--c:' + color + '"></span>' + name + '</div><div class="row"><div class="value">' + value + "</div>" + (note || "") + "</div></div>"; }
+function meter(share) { return '<div class="meter"><i style="width:' + Math.round(Math.max(0, Math.min(1, share)) * 100) + '%"></i></div>'; }
+function empty(icon, text, more) { return '<div class="empty">' + tile(icon, "accent") + "<p>" + text + "</p>" + (more || "") + "</div>"; }
+function initials(name) { return name.split(/\s+/).map(function (w) { return w[0]; }).slice(0, 2).join(""); }
+function first(name) { return name.split(" ")[0]; }
 function openAlerts(id) { return D.alerts.filter(function (a) { return a.exp === id && a.status === "open"; }); }
 
 function toast(text, undo) {

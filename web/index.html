@@ -10,11 +10,15 @@
 </head>
 <body>
 <a class="skip" href="#view" data-act="skip">Skip to content</a>
-<header id="mast">
-  <div class="plate"><span id="who"></span><a class="title" href="#registry" aria-label="Lift, desk">Lift</a><span id="folio"></span></div>
-  <nav id="nav" aria-label="Sections"></nav>
-</header>
-<main id="view" tabindex="-1"></main>
+<svg class="defs" width="0" height="0" aria-hidden="true"><defs><linearGradient id="fill" x1="0" x2="0" y1="0" y2="1"><stop class="f0"/><stop class="f1" offset="1"/></linearGradient></defs></svg>
+<div class="app">
+  <aside class="side">
+    <a class="logo" href="#registry" aria-label="Lift, overview"><span class="mark"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 7h6v6"/><path d="m22 7-8.5 8.5-5-5L2 17"/></svg></span><span>Lift<small>Experiment results</small></span></a>
+    <nav id="nav" class="nav" aria-label="Sections"></nav>
+    <div class="side-foot"><div id="who"></div><div id="folio"></div></div>
+  </aside>
+  <main id="view" class="main" tabindex="-1"></main>
+</div>
 <div id="tip" role="tooltip" hidden></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <script>/*DATA*/</script>

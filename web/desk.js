@@ -1,46 +1,70 @@
-/* The desk: what waits for this person, then every test as a results table. */
-var DOM = [-0.2, 0.35];
+/* Overview: how the year is going and what waits for this person. Tests: every result as a card with its gauge. */
+var ALERT = { srm: "Traffic split broken", look: "Past its boundary", guardrail: "Refund rate up" };
 function waiting() {
   var out = [];
   D.items.forEach(function (it) {
     var st = stage(it), id = it.e.id;
-    openAlerts(id).forEach(function (a) { if (can("experiment.pause")) out.push([it, a.kind === "srm" ? "Traffic split broken" : a.kind === "look" ? "Past its boundary" : "Refund rate up", "Open"]); });
-    if (st === "submit" && can("decision.submit")) out.push([it, null, "Read and submit"]);
-    if (st === "sign" && can("decision.sign") && !(S.pending && S.pending.id === id)) out.push([it, null, "Read and sign"]);
+    openAlerts(id).forEach(function (a) { if (can("experiment.pause")) out.push([it, ALERT[a.kind]]); });
+    if (st === "submit" && can("decision.submit")) out.push([it, null]);
+    if (st === "sign" && can("decision.sign") && !(S.pending && S.pending.id === id)) out.push([it, null]);
   });
   return out;
 }
-function deskRow(it) {
-  var r = it.a.best.res, st = stage(it), v = verdictOf(it), live = st === "running" || st === "paused", bad = it.a.checks.filter(function (c) { return !c.ok; });
-  if (live) bad = bad.filter(function (c) { return c.id !== "power"; });
-  var tone = v === "ship" ? "ship" : v === "dont_ship" ? "dont" : "soft", share = Math.min(1, it.a.have / it.a.need);
-  return '<tr><td class="name"><a href="#exp/' + it.e.id + '">' + esc(it.e.name) + '</a><span class="sub">' + it.e.id + ", " + esc(it.e.area) + "</span></td>" +
-    '<td class="vd">' + (live ? '<span class="v v-running">' + STAGE[st] + ", day " + it.a.days + "</span>" : verdict(v)) + "</td>" +
-    '<td class="plot">' + (!it.a.days ? "" : chart(bar({ dom: DOM, lo: r.rel_ci[0], hi: r.rel_ci[1], v: r.rel, tone: tone, tip: pct(r.rel) + " (" + pct2(r.rel_ci) + ")\np " + pv(r.p) }))) + '</td><td class="r" data-h="Lift"><b>' + (it.a.days ? pct(r.rel) : "") + "</b></td>" +
-    '<td class="r" data-h="Users">' + Math.round(share * 100) + '% <span class="sub">of ' + int(it.a.need) + "</span></td>" +
-    '<td data-h="Checks">' + (bad.length ? '<span class="bad">' + esc(bad.map(function (c) { return CHECK[c.id][0]; }).join(", ")) + "</span>" : "All pass") + "</td>" +
-    (live ? "<td></td>" : '<td data-h="Status">' + STAGE[st] + "</td>") + "</tr>";
+function isLive(it) { var st = stage(it); return st === "running" || st === "paused"; }
+function gaugeOf(it, tone) { var r = it.a.best.res; return { v: r.rel, lo: r.rel_ci[0], hi: r.rel_ci[1], tone: tone || toneOf(isLive(it) ? "running" : verdictOf(it)) }; }
+function failed(it) { return it.a.checks.filter(function (c) { return !c.ok && !(isLive(it) && c.id === "power"); }); }
+function resultCard(it) {
+  var st = stage(it), live = isLive(it), bad = failed(it), share = Math.min(1, it.a.have / it.a.need), mine = waiting().some(function (x) { return x[0] === it; });
+  return '<article class="card res"><div class="top">' + (live ? stageBadge(st) : verdict(verdictOf(it))) + (live ? badge("Day " + it.a.days) : mine ? badge(STAGE[st], "accent", STEP[st][1]) : badge(STAGE[st], "line")) + "</div>" +
+    '<div><h3><a href="#exp/' + it.e.id + '">' + esc(it.e.name) + '</a></h3><span class="sub">' + it.e.id + ", " + esc(it.e.area) + "</span></div>" +
+    (it.a.days ? chart(gauge(gaugeOf(it))) : '<div class="none">No users yet</div>') +
+    '<div class="foot"><div class="row"><span>' + int(it.a.have) + " users per variant</span><span>" + Math.round(share * 100) + "%</span></div>" + meter(share) +
+    '<div class="row"><span>' + (bad.length ? badge(bad.map(function (c) { return CHECK[c.id][0]; }).join(", "), "bad", "x") : badge("Checks pass", "good", "check")) + "</span></div></div></article>";
 }
+var ORDER = { paused: 0, running: 1, reading: 1, submit: 2, sign: 3, signed: 4, posted: 5 };
+function sorted(items) { return items.slice().sort(function (a, b) { return ORDER[stage(a)] - ORDER[stage(b)] || (a.e.id < b.e.id ? 1 : -1); }); }
+
+var SHOW = [["", "All"], ["live", "Running"], ["open", "To decide"], ["ship", "Ship it"], ["dont_ship", "Don\u2019t ship"], ["no_win", "No winner"], ["keep_running", "Keep running"], ["invalid", "Invalid"]];
+function matches(it, key) { var st = stage(it); return !key || (key === "live" ? isLive(it) : key === "open" ? st === "submit" || st === "sign" : !isLive(it) && verdictOf(it) === key); }
 function deskRows() {
   var q = S.q.trim().toLowerCase();
-  var hits = D.items.filter(function (it) { return (!q || (it.e.id + " " + it.e.name + " " + it.e.area).toLowerCase().indexOf(q) >= 0) && (!S.verdict || verdictOf(it) === S.verdict); });
-  var order = { paused: 0, running: 1, submit: 2, sign: 3, signed: 4, posted: 5, reading: 1 };
-  hits.sort(function (a, b) { return order[stage(a)] - order[stage(b)] || (a.e.id < b.e.id ? 1 : -1); });
-  if (!hits.length) return '<tr><td colspan="7" class="empty">No tests match. <button class="link" data-act="clear">Clear filters</button></td></tr>';
-  return hits.map(deskRow).join("");
+  var hits = sorted(D.items.filter(function (it) { return matches(it, S.show) && (!q || (it.e.id + " " + it.e.name + " " + it.e.area).toLowerCase().indexOf(q) >= 0); }));
+  if (!hits.length) return '<div class="card">' + empty("search", "No tests match", '<button class="btn sm" data-act="clear">Clear filters</button>') + "</div>";
+  return '<div class="grid g3">' + hits.map(resultCard).join("") + "</div>";
 }
+function viewTests() {
+  var h = pageHead("Tests", D.items.length + " tests, " + plural(D.items.filter(isLive).length, "running", "running"),
+    '<label class="search"><span class="vh">Search tests</span>' + ico("search") + '<input id="q" class="field" type="search" placeholder="Search" value="' + esc(S.q) + '" data-in="q"></label>');
+  h += '<div><div class="seg" role="group" aria-label="Show">' + SHOW.map(function (s) {
+    var n = D.items.filter(function (it) { return matches(it, s[0]); }).length;
+    return n || s[0] === S.show ? '<button id="show-' + (s[0] || "all") + '" data-act="show" data-k="' + s[0] + '" aria-pressed="' + (s[0] === S.show) + '">' + s[1] + ' <span class="n">' + n + "</span></button>" : "";
+  }).join("") + "</div></div>";
+  return h + '<h2 class="vh">Results</h2><div id="rows">' + deskRows() + "</div>";
+}
+
+function heroCard(w) {
+  var x = w[0], live = D.items.filter(isLive)[0], it = x ? x[0] : live || sorted(D.items).slice(-1)[0]; if (!it) return "";
+  var st = stage(it), v = verdictOf(it);
+  return '<section class="card hero dec"><div class="btns">' + (isLive(it) ? stageBadge(st) : verdict(v)) + (x ? badge(x[1] || STAGE[st]) : "") + "</div>" +
+    "<div><h2>" + esc(it.e.name) + '</h2><p class="muted" style="margin-top:6px">' + (isLive(it) ? "Day " + it.a.days + " of " + daysOf(it) : esc(it.e.area) + ", " + plural(it.a.days, "day")) + "</p></div>" +
+    (it.a.days ? chart(gauge(gaugeOf(it))) : "") +
+    '<a class="btn" href="#exp/' + it.e.id + '">' + (x ? "Review" : "Open") + ico("arrow-right") + "</a></section>";
+}
+function daysOf(it) { return ((it.exp || {}).extended || {}).until_day || (it.exp || it.e).planned_days; }
 function viewDesk() {
-  var w = waiting(), h = '<h1 class="vh">Desk</h1>';
-  if (can("decision.submit") || can("decision.sign")) {
-    h += '<section class="lead"><h2>For ' + esc(who(S.user).split(" ")[0]) + "</h2>";
-    h += w.length ? '<ol class="wait">' + w.map(function (x) {
-      var it = x[0], m = it.memo;
-      return '<li><a href="#exp/' + it.e.id + '"><span class="head">' + esc(x[1] || m.held_back ? it.e.name : m.use.headline) + '</span><span class="sub">' + (x[1] ? '<span class="bad">' + esc(x[1]) + "</span>" : verdict(it.a.verdict)) + ", " + it.e.id + " " + (x[1] || m.held_back ? "" : esc(it.e.name)) + '</span></a></li>';
-    }).join("") + "</ol>" : '<p class="empty">Nothing waiting.</p>';
-    h += "</section>";
-  }
-  h += '<section><div class="bar"><h2>Results</h2><label class="vh" for="q">Search tests</label><input id="q" type="search" placeholder="Search" value="' + esc(S.q) + '" data-in="q">' +
-    '<label class="vh" for="fv">Verdict</label><select id="fv" data-in="verdict"><option value="">All verdicts</option>' + Object.keys(D.verdicts).map(function (v) { return '<option value="' + v + '"' + (S.verdict === v ? " selected" : "") + ">" + esc(D.verdicts[v]) + "</option>"; }).join("") + "</select></div>";
-  h += '<table class="t desk"><thead><tr><th>Test</th><th>Verdict</th><th class="plot">Conversion, 95% interval</th><th class="r">Lift</th><th class="r">Users</th><th>Checks</th><th>Status</th></tr></thead><tbody id="rows">' + deskRows() + "</tbody></table></section>";
+  var w = waiting(), p = E.program(D.archive, 0.05), live = D.items.filter(isLive), open = D.items.filter(function (it) { return matches(it, "open"); }), paused = live.filter(function (it) { return stage(it) === "paused"; }).length;
+  var clash = calIssues().filter(function (c) { return c.kind !== "wary"; }).length, name = first(who(S.user)), h = pageHead("Overview", w.length ? plural(w.length, "test") + (w.length === 1 ? " needs you, " : " need you, ") + esc(name) : "Nothing waiting for you, " + esc(name),
+    can("plan.edit") ? '<a class="btn primary" href="#planner">' + ico("plus") + "Plan a test</a>" : "");
+  h += '<div class="grid g4">' + kpi("Running", live.length, paused ? badge(paused + " paused", "warn", "pause") : live.length === 1 ? badge("Day " + live[0].a.days + " of " + daysOf(live[0])) : "", "var(--a1)") +
+    kpi("To decide", open.length, w.length ? badge(w.length + " with you", "accent") : "", "#d97706") +
+    kpi("Shipped this year", p.shipped, badge("of " + p.tests.length + " tests"), "var(--good)") +
+    kpi("Planned", C.draft.length, clash ? badge(plural(clash, "conflict"), "bad", "triangle-alert") : badge("No conflicts", "good", "check"), "var(--a2)") + "</div>";
+  h += '<div class="grid g-side stretch"><section class="card"><div class="card-head"><div><div class="label">Conversion added this year</div><div class="value">' + pct(p.expected) + '</div></div><div class="key end"><span><i class="k"></i>Expected</span><span><i class="k soft"></i>Claimed</span><span><i class="k dotr"></i>Holdout</span></div></div>' + chart(yearChart(p, D.holdout, true)) + "</section>" + heroCard(w) + "</div>";
+  var rest = w.slice(1), seen = w.map(function (x) { return x[0]; }), show = D.items.filter(function (it) { return seen.indexOf(it) < 0; }).sort(function (a, b) { return isLive(b) - isLive(a) || (a.e.id < b.e.id ? 1 : -1); }).slice(0, 4);
+  h += '<div class="grid g-side"><section class="stack"><div class="card-head" style="margin:0">' + chip("flask-conical", "Results") + '<a class="btn sm end" href="#tests">All tests' + ico("arrow-right") + '</a></div><div class="grid g2">' + show.map(resultCard).join("") + "</div></section>" +
+    '<section class="card flush needs"><div class="card-head">' + chip("list-checks", "Needs you") + '<span class="muted small">' + (rest.length || "") + "</span></div>" + (rest.length ? '<ul class="list">' + rest.map(function (x) {
+      var it = x[0], v = it.a.verdict;
+      return "<li>" + tile(x[1] ? "triangle-alert" : MARK[v], x[1] ? "bad" : TONE[v]) + '<div class="grow"><b>' + esc(it.e.name) + '</b><span class="sub">' + esc(x[1] || vname(v)) + '</span></div><a class="btn sm" href="#exp/' + it.e.id + '" aria-label="Review ' + esc(it.e.name) + '">Review</a></li>';
+    }).join("") + "</ul>" : empty("check", w.length ? "Nothing else waiting" : "Nothing waiting")) + "</section></div>";
   return h;
 }

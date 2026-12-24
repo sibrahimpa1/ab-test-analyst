@@ -1,20 +1,20 @@
 /* Routes and events. */
-var NAV = [["registry", "Desk"], ["calendar", "Calendar"], ["portfolio", "Portfolio"], ["planner", "Planner"], ["admin", "Admin"]];
-var VIEWS = { registry: viewDesk, exp: viewExp, calendar: viewCalendar, portfolio: viewPortfolio, planner: viewPlanner, admin: viewAdmin };
+var NAV = [["registry", "Overview", "layout-dashboard"], ["tests", "Tests", "flask-conical"], ["calendar", "Calendar", "calendar-days"], ["portfolio", "Portfolio", "trending-up"], ["planner", "Planner", "sliders-horizontal"], ["admin", "Admin", "settings"]];
+var VIEWS = { registry: viewDesk, tests: viewTests, exp: viewExp, calendar: viewCalendar, portfolio: viewPortfolio, planner: viewPlanner, admin: viewAdmin };
 function chrome() {
-  var now = S.view === "exp" ? "registry" : S.view, title = S.view === "exp" && item(S.id) ? item(S.id).e.name : (NAV.find(function (n) { return n[0] === now; }) || ["", "Desk"])[1];
+  var now = S.view === "exp" ? "tests" : S.view, title = S.view === "exp" && item(S.id) ? item(S.id).e.name : (NAV.find(function (n) { return n[0] === now; }) || NAV[0])[1], n = waiting().length;
   document.title = title + " \u00b7 Lift";
-  $("#nav").innerHTML = NAV.map(function (n) { return '<a href="#' + n[0] + '"' + (n[0] === now ? ' aria-current="page"' : "") + ">" + n[1] + "</a>"; }).join("");
+  $("#nav").innerHTML = NAV.map(function (x) { return '<a href="#' + x[0] + '"' + (x[0] === now ? ' aria-current="page"' : "") + '><span class="ico">' + ico(x[2]) + "</span>" + x[1] + (x[0] === "tests" && n ? '<span class="count">' + n + '<span class="vh"> waiting for you</span></span>' : "") + "</a>"; }).join("");
   var u = D.users[S.user] || { name: S.user, role: "" }, choose = !D.live || auth.mode === "demo";
-  $("#who").innerHTML = choose ? '<label class="vh" for="user">Person</label><select id="user" data-in="user">' + Object.keys(D.users).map(function (k) { return '<option value="' + k + '"' + (k === S.user ? " selected" : "") + ">" + esc(D.users[k].name + ", " + D.users[k].role) + "</option>"; }).join("") + "</select>"
-    : esc(u.name + ", " + u.role) + (auth.mode === "token" ? ' <button class="link" data-act="signout">Sign out</button>' : "");
+  $("#who").innerHTML = '<span class="avatar">' + esc(initials(u.name)) + '</span><span class="me"><b>' + esc(u.name) + '</b><span class="role">' + esc(u.role) + "</span></span>" + (choose ? ico("chevron-down") + '<label class="vh" for="user">Person</label><select id="user" data-in="user">' + Object.keys(D.users).map(function (k) { return '<option value="' + k + '"' + (k === S.user ? " selected" : "") + ">" + esc(D.users[k].name + ", " + D.users[k].role) + "</option>"; }).join("") + "</select>"
+    : auth.mode === "token" ? '<button class="link small" data-act="signout">Sign out</button>' : "");
   $("#folio").innerHTML = esc(dshort(D.today) + " " + D.today.slice(0, 4)) + (D.live && auth.mode !== "demo" ? "" : ', <a href="https://github.com/sibrahimpa1/ab-test-analyst">demo data</a>');
 }
 function route() {
   var p = (location.hash.slice(1) || "registry").split("?")[0].split("/"), v = p[0];
   S.sub = p[1] || "";
   if (v === "rules" || v === "evals") { S.view = "admin"; S.sub = v; }
-  else if (v === "exp") { S.view = "exp"; S.id = p[1]; }
+  else if (v === "exp") { S.view = "exp"; S.id = p[1]; S.sub = p[2] || ""; }
   else S.view = VIEWS[v] ? v : "registry"; // #monitor is now part of the desk
 }
 function render(focus) {
@@ -32,13 +32,13 @@ function swap(sel, html) { var el = $(sel); if (el) { el.innerHTML = html; mount
 /* ---------------------------------------------------------------- signing in to a service */
 function signinForm(text) {
   $("#nav").innerHTML = ""; $("#who").textContent = ""; $("#folio").textContent = "";
-  $("#view").innerHTML = '<form class="signin" data-form="signin"><h1>Sign in</h1><label for="token">Access token</label><input id="token" name="token" type="password" required autocomplete="off">' + (text ? '<p class="bad" role="alert">' + esc(text) + "</p>" : "") + '<button class="btn">Sign in</button></form>';
+  $("#view").innerHTML = '<form class="card signin" data-form="signin"><span class="mark">' + ico("lock") + '</span><h1>Sign in</h1><div class="f"><label for="token">Access token</label><input id="token" class="field" name="token" type="password" required autocomplete="off"' + (text ? ' aria-invalid="true" aria-describedby="token-bad"' : "") + "></div>" + (text ? '<p id="token-bad" class="t-bad" role="alert">' + esc(text) + "</p>" : "") + '<button class="btn primary">Sign in</button></form>';
   $("#token").focus();
 }
 function signOut() { try { sessionStorage.removeItem("lift"); } catch (e) {} auth.token = null; D = null; signinForm(); }
 function start() {
   if (D) { calReset(); return render(); }
-  $("#view").innerHTML = '<p class="empty">Loading</p>';
+  $("#view").innerHTML = '<h1 class="vh" role="status">Loading</h1><div class="card bones" style="height:44px;width:220px"></div><div class="grid g4">' + '<div class="card bones" style="height:98px"></div>'.repeat(4) + '</div><div class="grid g-side"><div class="card bones" style="height:320px"></div><div class="card bones" style="height:320px"></div></div>';
   api("GET", "/api/signin").then(function (x) {
     auth.mode = x.mode;
     try { auth.token = sessionStorage.getItem("lift"); } catch (e) {}
@@ -46,7 +46,7 @@ function start() {
     return load().then(function () { render(); });
   }).catch(function (e) {
     if (e.code === 401 && auth.mode === "token") return signinForm("That token isn\u2019t valid.");
-    $("#view").innerHTML = '<p class="empty">' + esc(e.message) + ' <button class="link" data-act="again">Try again</button></p>';
+    $("#view").innerHTML = '<div class="card solo">' + empty("plug", esc(e.message), '<button class="btn" data-act="again">' + ico("rotate-ccw") + "Try again</button>") + "</div>";
   });
 }
 
@@ -54,7 +54,9 @@ function start() {
 var CLICK = {
   skip: function (_, ev) { ev.preventDefault(); $("#view").focus(); },
   again: start, signout: signOut,
-  clear: function () { S.q = S.verdict = ""; render(); },
+  clear: function () { S.q = S.show = ""; render(); },
+  show: function (t) { S.show = t.dataset.k; render("#" + t.id); },
+  arm: function (t) { S.seg[S.id] = item(S.id).e.variants[+t.dataset.i + 1]; render("#" + t.id); },
   submit: function () { act("submit", S.id, undefined, "Submitted to " + holder("decision.sign")); },
   "undo-submit": function () { act("withdraw", S.id, undefined, "Withdrawn"); },
   withdraw: function () { act("withdraw", S.id, undefined, "Withdrawn"); },
@@ -93,19 +95,17 @@ document.addEventListener("input", function (ev) {
   if (k === "q") { S.q = t.value; swap("#rows", deskRows()); }
   if (k === "stop") { var it = item(S.id); S.stop[S.id] = +t.value; swap("#lift", chart(liftChart(it))); $("#read").innerHTML = readout(it); }
   if (k === "alpha") { S.alpha = +t.value / 100; $("#alphav").textContent = S.alpha.toFixed(2); swap("#year", yearHTML()); }
-  if (k === "why") S.sign[S.id] = { decision: $("#dec").value, reason: t.value };
+  if (k === "why") S.sign[S.id] = { decision: t.form.elements.decision.value, reason: t.value };
   if (t.dataset.plan) {
     var p = t.dataset.plan;
     S.plan[p] = t.type === "checkbox" ? t.checked : p === "surface" || p === "name" ? t.value : +t.value;
     if ($("#o-" + p)) $("#o-" + p).textContent = t.value + t.dataset.unit;
-    if (p !== "name") swap("#planout", planHTML());
+    if (p !== "name") { swap("#planout", planHTML()); swap("#planmore", planMore()); }
   }
 });
 document.addEventListener("change", function (ev) {
   var t = ev.target, k = t.dataset.in;
   if (k === "user") { flushSign(); calReset(); S.user = t.value; if (D.live) load().then(function () { render(); }); else render(); }
-  if (k === "verdict") { S.verdict = t.value; swap("#rows", deskRows()); }
-  if (k === "seg") { S.seg[S.id] = t.value; render(); }
   if (k === "dec") { S.sign[S.id] = { decision: t.value, reason: $("#why").value }; $("#whybox").hidden = t.value === item(S.id).a.verdict; }
   if (t.dataset.cal) calEdit(t.dataset.cal, t);
   if (t.dataset.set) {
@@ -152,7 +152,11 @@ function tip(text, x, y) {
 }
 document.addEventListener("pointerover", function (ev) { if (drag.el) return; var t = ev.target.closest && ev.target.closest("[data-tip]"); if (t) tip(t.dataset.tip, ev.clientX, ev.clientY); else tip(); });
 
-window.addEventListener("hashchange", function () { render(); window.scrollTo(0, 0); });
+window.addEventListener("hashchange", function () {
+  var was = S.view + "/" + S.id;
+  render();
+  if (S.view !== "exp" || S.view + "/" + S.id !== was) window.scrollTo(0, 0); // changing a tab of one test keeps the place
+});
 window.addEventListener("pagehide", flushSign);
 window.addEventListener("beforeunload", function (ev) { if (D && C.draft && calDirty()) ev.preventDefault(); });
 var width = window.innerWidth;
