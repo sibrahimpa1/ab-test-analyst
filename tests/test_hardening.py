@@ -189,7 +189,7 @@ def test_tiny_p_values_do_not_round_to_zero():
 # ---------------------------------------------------------------- memos
 def test_memo_cannot_restate_a_p_value_or_flip_a_sign():
     a, e = A.analyse(exp("E-107")), exp("E-107")
-    good = M.RECORDED["E-107"]
+    good = M.SAMPLES["E-107"]
     assert M.check(good, a, e) == []
     assert M.check(dict(good, body=good["body"].replace("p = 0.069", "p = 0.04")), a, e) == ["p = 0.04 isn't in the analysis."]
     assert M.check(dict(good, body=good["body"].replace("+9.9%", "-9.9%")), a, e) == ["-9.9% isn't in the analysis."]

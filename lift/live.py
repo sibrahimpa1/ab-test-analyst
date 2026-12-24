@@ -1,7 +1,6 @@
 """Live mode: Claude writes the decision memo from the analysis (never from the raw data),
-in the same JSON as recorded.json. lift/memo.py checks it exactly as it checks the recorded ones."""
+in the same JSON as sample_memos.json. lift/memo.py checks it exactly as it checks the samples."""
 import json
-import os
 
 MODEL = "claude-opus-5-6"
 SCHEMA = {"type": "object", "additionalProperties": False, "required": ["verdict", "headline", "body"],
@@ -28,13 +27,10 @@ def parse(stop_reason, text):
     memo = json.loads(text)
     if not isinstance(memo, dict) or not all(isinstance(memo.get(k), str) for k in SCHEMA["required"]):
         raise RuntimeError("no memo: the answer has the wrong shape")
-    return {k: memo[k][:4000] for k in SCHEMA["required"]}
+    return dict({k: memo[k][:4000] for k in SCHEMA["required"]}, written_by="model")
 
 
 def write_memo(analysis, experiment):  # pragma: no cover - needs an API key
-    if os.environ.get("LIFT_LIVE") != "1":
-        from .memo import RECORDED
-        return RECORDED[experiment["id"]]
     import anthropic
     msg = anthropic.Anthropic(timeout=120.0, max_retries=2).beta.messages.create(**request(analysis, experiment))
     return parse(msg.stop_reason, "".join(b.text for b in msg.content if b.type == "text"))

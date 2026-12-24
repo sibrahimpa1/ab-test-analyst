@@ -52,9 +52,9 @@ def test_verdicts_match_the_planted_truth(e):
 
 def test_memo_number_and_verdict_checks():
     a, e = A.analyse(exp("E-101")), exp("E-101")
-    good = dict(M.RECORDED["E-101"], body=M.RECORDED["E-101"]["body"].replace("+11.0%", "+9.0%"))
+    good = dict(M.SAMPLES["E-101"], body=M.SAMPLES["E-101"]["body"].replace("+11.0%", "+9.0%"))
     assert M.check(good, a, e) == []
-    assert any("isn't in the analysis" in p for p in M.check(M.RECORDED["E-101"], a, e))
+    assert any("isn't in the analysis" in p for p in M.check(M.SAMPLES["E-101"], a, e))
     over = dict(good, body=good["body"] + " This proves the new copy is better.")
     assert any("Overclaims" in p for p in M.check(over, a, e))
     fb = M.fallback(a, e)

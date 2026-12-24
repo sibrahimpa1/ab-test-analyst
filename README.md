@@ -51,14 +51,15 @@ For your own data, create a token per person with `python -m lift token ana` and
 | Service: sync, alerts, decisions, plan | `lift/service.py`, `api.py`, `platform/` (SQLite, jobs, audit, roles, sign-in) |
 | Page, without a framework or a CDN | `web/`, built into one file by `lift/sitebuild.py` |
 
-- **Code decides, Claude writes.** Claude drafts the memo. Code checks its verdict, its numbers and what it must mention; a draft that fails is held back and a plain memo is used.
+- **Code decides, a model may write.** With an API key, Claude drafts the memo. Code checks its verdict, its numbers and what it must mention; a draft that fails is held back and a plain memo is used.
 - **One page, two homes.** The static demo and the service draw the same data shape. Planning maths runs in the browser too, and tests require it to match Python.
 - **Every action is one transaction.** State, audit entry and follow-up job are saved together, a job whose worker died is picked up again, and a post goes out once even when it is retried.
 - **Closed by default.** The service doesn't start without a sign-in method. Tokens are stored as hashes, roles are checked on the server, and the page runs only its own scripts.
 
 ## Limits
 
-- GrowthBook and Slack are mocks behind an interface; a real client implements one method, `call`. The demo's Claude memos are recorded. `LIFT_LIVE=1` with an API key asks Claude, and that path is tested only with a stand-in.
+- GrowthBook and Slack are mocks behind an interface; a real client implements one method, `call`.
+- The demo's memos are samples written for it, some with planted mistakes, not output of an API call. They pass through the same checks as a live draft. `LIFT_LIVE=1` with an API key asks Claude; that path is tested only with a stand-in.
 - SQLite and one worker: one service process, not a cluster.
 - Planned looks cover tests with one variant against control. CUPED is shown next to the main result and doesn't change the verdict.
 

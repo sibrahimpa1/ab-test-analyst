@@ -76,8 +76,8 @@ function secMemo(it) {
   var m = it.memo, d = it.decision; if (!m) return "";
   return '<section class="memo"><h2>' + (m.held_back ? "Memo" : esc(m.use.headline)) + "</h2><p>" + esc(m.use.body.replace(it.e.name + ". ", "")) + "</p>" +
     (d && d.override ? '<p class="bad">' + esc(who(d.signed_by)) + " decided against the analysis: " + esc(d.override_reason) + "</p>" : "") +
-    '<p class="sub">' + (m.held_back ? "Written by code" : "Drafted by Claude, numbers checked") + "</p>" +
-    (m.held_back && m.draft ? "<details><summary>Claude\u2019s draft was held back</summary><ul>" + m.problems.map(function (p) { return "<li>" + esc(p) + "</li>"; }).join("") + "</ul><blockquote><b>" + esc(m.draft.headline) + "</b> " + esc(m.draft.body) + "</blockquote></details>" : "") + "</section>";
+    '<p class="sub">' + (m.use.written_by === "model" ? "Drafted by Claude, numbers checked" : m.use.written_by === "sample" ? "Sample memo, numbers checked" : "Written by code") + "</p>" +
+    (m.held_back && m.draft ? "<details><summary>" + (m.draft.written_by === "model" ? "Claude\u2019s draft" : "The sample draft") + " was held back</summary><ul>" + m.problems.map(function (p) { return "<li>" + esc(p) + "</li>"; }).join("") + "</ul><blockquote><b>" + esc(m.draft.headline) + "</b> " + esc(m.draft.body) + "</blockquote></details>" : "") + "</section>";
 }
 function reasonForm(kind, id, name, hint) {
   return '<form data-form="' + kind + '" data-id="' + id + '"><label for="r-' + kind + '">' + hint + '</label><input id="r-' + kind + '" name="reason" required maxlength="300" autocomplete="off"><button class="btn' + (kind === "stop" ? " danger" : "") + '">' + name + "</button></form>";

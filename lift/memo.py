@@ -8,7 +8,8 @@ from pathlib import Path
 
 from .analysis import VERDICTS
 
-RECORDED = json.loads((Path(__file__).parent / "recorded.json").read_text())
+# written for the demo, not by a model; they go through the same checks as a live draft
+SAMPLES = {k: dict(v, written_by="sample") for k, v in json.loads((Path(__file__).parent / "sample_memos.json").read_text()).items() if k != "_about"}
 NUM = re.compile(r"(?<![\w.])[-+]?\d[\d,]*(?:\.\d+)?")
 OVERCLAIM = re.compile(r"\b(proves?|proven|guarantee[sd]?|definitely|certain(?:ly)?|no doubt)\b", re.I)
 MUST = {  # verdict -> words the memo must use, and why
@@ -107,7 +108,8 @@ def fallback(a, e):
     return {"verdict": a["verdict"], "headline": a["label"] + ": " + e["name"], "body": body.strip(), "written_by": "code"}
 
 
-def review(a, e, draft=None):
-    draft = (draft or RECORDED.get(e["id"])) if a["days"] else None  # nothing measured, nothing to write about
+def review(a, e, draft=None, samples=True):
+    """samples=False in live mode: a missing draft becomes the memo written by code, never a sample."""
+    draft = (draft or (SAMPLES.get(e["id"]) if samples else None)) if a["days"] else None  # nothing measured, nothing to write about
     problems = check(draft, a, e) if draft else ["No draft."]
     return {"draft": draft, "problems": problems, "use": draft if not problems else fallback(a, e), "held_back": bool(problems)}

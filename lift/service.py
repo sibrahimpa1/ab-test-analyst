@@ -41,7 +41,7 @@ PERMISSIONS = {
 }
 DEFAULT_SETTINGS = {"sync_hour": 6, "srm_p": 0.001, "guardrail_alpha": 0.05, "guardrail_tau2": 0.0009,
                     "guardrail_tolerance": 0.10, "channel": "#growth-experiments"}
-ENV = {"GrowthBook": ["GROWTHBOOK_API_HOST", "GROWTHBOOK_SECRET_KEY"], "Slack": ["SLACK_BOT_TOKEN"], "Claude": ["ANTHROPIC_API_KEY"]}
+ENV = {"GrowthBook": ["GROWTHBOOK_API_HOST", "GROWTHBOOK_SECRET_KEY"], "Slack": ["SLACK_BOT_TOKEN"], "Memo model": ["ANTHROPIC_API_KEY"]}
 
 # Experiments that run during the demo month. E-107 is the one already in the registry, still running.
 LIVE = [
@@ -398,8 +398,8 @@ class Service:
             a["verdict"], a["label"] = "dont_ship", A.VERDICTS["dont_ship"]
             a["why"] = ("Stopped early because the refund rate rose past the tolerance. The always-valid test allows stopping "
                         "as soon as it is sure, so nobody had to wait for the planned sample to keep losing money.")
-        self.adapters["Claude"].call("memo", experiment=eid, verdict=a["verdict"])
-        rec = self._decision(e, a, M.review(a, e, self._draft(a, e)), p["reason"])
+        self.adapters["Memo model"].call("memo", experiment=eid, verdict=a["verdict"])
+        rec = self._decision(e, a, M.review(a, e, self._draft(a, e), samples=os.environ.get("LIFT_LIVE") != "1"), p["reason"])
         with self.s.tx():
             self.s.put("decision", eid, rec, status="awaiting analyst")
             self.notify(f"{eid} {e['name']} is ready to read: {a['label']}. {a['why']}", f"ready:{eid}")

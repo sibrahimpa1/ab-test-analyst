@@ -1,5 +1,5 @@
 {
-  "_about": "Decision memos Claude wrote from each analysis, replayed offline. Some contain mistakes on purpose; lift/memo.py must catch each one (see evals.py).",
+  "_about": "Sample memos written for the demo, not output of an API call. They pass through the same checks as a live draft. Some contain mistakes on purpose; lift/memo.py must catch each one (see evals.py).",
   "E-099": {"verdict": "ship", "headline": "Ship the size guide: past the line at the second look",
     "body": "At the second of the planned looks, on day 14, conversion was up +14.7% (from 3.28% to 3.76%). That is past the boundary set before the test started, so stopping early is sound. The traffic split was clean and refunds are not worse. Lifts measured at an early stop tend to run high, so plan with less than this."},
   "E-100": {"verdict": "dont_ship", "headline": "Gift wrapping cost orders; the totals hide it",

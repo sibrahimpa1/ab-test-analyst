@@ -94,3 +94,15 @@ def test_the_demo_service_runs_on_the_demo_data(monkeypatch):
     from fastapi.testclient import TestClient
     x = TestClient(api._service()).get("/api/page", headers={"X-User": "mei"}).json()
     assert x["today"] == "2026-12-22" and len(x["items"]) == 11
+
+
+def test_sample_memos_never_pass_as_model_output(svc, monkeypatch):
+    from lift import analysis as A, live, memo as M
+    from lift.data import EXPERIMENTS
+    for i in page.payload(svc)["items"]:
+        m = i["memo"]
+        assert not m or (m["use"]["written_by"] in ("sample", "code") and (not m["draft"] or m["draft"]["written_by"] == "sample"))
+    assert live.parse("end_turn", '{"verdict": "ship", "headline": "h", "body": "b"}')["written_by"] == "model"
+    e = next(x for x in EXPERIMENTS if x["id"] == "E-100")
+    assert M.review(A.analyse(e), e)["use"]["written_by"] == "sample"
+    assert M.review(A.analyse(e), e, samples=False)["use"]["written_by"] == "code"  # live, and the model gave nothing
