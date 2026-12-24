@@ -247,5 +247,15 @@ def decide(e, srm_ok, full, stopped_early, comps, gbad, nov):
     return "ship", f"{wins[0]['variant']} lifts conversion, and every check passes."
 
 
+def unread(e, settings=SETTINGS):
+    """A test with no days yet, as after a restart: the same shape as analyse(), with nothing measured."""
+    need = S.sample_size(e["baseline"], e["mde"], settings["alpha"], settings["power"])
+    zero = {"variant": e["variants"][1], "metric": "Conversion rate", "cuped": None, "res": {"rel": 0.0, "rel_ci": [0.0, 0.0], "p": 1.0}}
+    verdict = "keep_running" if e["status"] == "stopped" else "running"
+    return {"verdict": verdict, "label": VERDICTS[verdict], "why": "Stopped before any users arrived." if e["status"] == "stopped" else "No users yet.", "days": 0, "have": 0, "need": need, "series": [], "comparisons": [],
+            "primary": zero, "best": zero, "guardrails": [], "novelty": None, "looks": None, "segments": None, "mix": None,
+            "checks": [{"id": "power", "name": "Sample size", "ok": False, "text": f"0 users per variant of the {need:,} needed.", "detail": {"need": need, "have": 0}}]}
+
+
 def analyse_all(settings=SETTINGS):
     return {e["id"]: analyse(e, settings=settings) for e in EXPERIMENTS}

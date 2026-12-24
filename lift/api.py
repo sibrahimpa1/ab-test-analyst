@@ -3,6 +3,7 @@ a bearer token (LIFT_TOKENS), or X-User when LIFT_TRUST_HEADER=1 behind an SSO p
 
     LIFT_SERVICE=1 LIFT_TOKENS="ana=<sha256>" uvicorn lift.api:app --port 8000
 
+    GET  /                                       the page; it signs in and reads /api/page
     GET  /api/experiments                        every running and finished experiment with its state
     GET  /api/experiments/{id}/checks            the daily checks: split, users against the plan, guardrail
     POST /api/experiments/{id}/pause {reason}    analyst or Head of Growth
@@ -31,7 +32,7 @@ from typing import Any, Optional
 
 try:
     from fastapi import Depends, FastAPI, HTTPException, Query, Request
-    from fastapi.responses import JSONResponse
+    from fastapi.responses import HTMLResponse, JSONResponse
     from pydantic import BaseModel, ConfigDict, Field
 except ImportError:  # pragma: no cover
     FastAPI = None
@@ -40,7 +41,9 @@ except ImportError:  # pragma: no cover
 from .platform.auth import Forbidden
 from .platform.identity import TrustedHeader, Tokens, Unauthenticated
 from .platform.store import Conflict
-from .service import Service
+from .page import payload
+from .service import END, USERS, Service, demo_run
+from .sitebuild import render, tidy
 
 log = logging.getLogger("lift.api")
 MAX_BODY = 64 * 1024
@@ -88,6 +91,11 @@ class Limits:
                 message["headers"] = list(message["headers"]) + [(k.lower().encode(), v.encode()) for k, v in HEADERS.items() if k.lower().encode() not in have]
             await send(message)
 
+        # a page on another site can't act through the browser of someone who is signed in here
+        site = dict(scope["headers"]).get(b"sec-fetch-site", b"same-origin")
+        if scope["method"] not in ("GET", "HEAD") and site not in (b"same-origin", b"none"):
+            return await JSONResponse({"detail": "Cross-site request refused."}, 403)(scope, receive, out)
+
         body, more = b"", scope["method"] not in ("GET", "HEAD")
         while more:
             m = await receive()
@@ -132,7 +140,7 @@ class Worker(threading.Thread):
             self.stopping.wait(self.every)
 
 
-def make_app(svc, auth, worker=None):
+def make_app(svc, auth, worker=None, demo=False):
     from .platform.logs import RECENT
 
     @contextlib.asynccontextmanager
@@ -171,6 +179,23 @@ def make_app(svc, auth, worker=None):
             svc.roles.require(user, perm)
             return user
         return Depends(check)
+
+    shell, csp = render()
+
+    @app.get("/", response_class=HTMLResponse)
+    def page():
+        """The page itself holds no data, so it needs no sign-in; it asks /api/page."""
+        return HTMLResponse(shell, headers={"Content-Security-Policy": csp + "; frame-ancestors 'none'"})
+
+    @app.get("/api/signin")
+    def signin():
+        if demo:
+            return {"mode": "demo", "people": list(USERS)}
+        return {"mode": "token" if isinstance(auth, Tokens) else "proxy"}
+
+    @app.get("/api/page")
+    def page_data(user: str = may("read")):
+        return tidy(payload(svc, user))
 
     @app.get("/api/experiments")
     def experiments(user: str = may("read")):
@@ -312,7 +337,12 @@ def _service():
     from .platform.store import Store
     auth = auth_from_env()
     setup(stream=sys.stdout)
+    if os.environ.get("LIFT_DEMO") == "1":  # the demo weeks in memory, on a clock that goes on from their last day
+        svc, began = demo_run(), time.time()
+        svc.s.clock = lambda: END + time.time() - began
+        return make_app(svc, auth, Worker(svc), demo=isinstance(auth, TrustedHeader))
     svc = Service(store=Store(os.environ.get("LIFT_DB", "var/service.db")))
+    svc.load_finished()
     return make_app(svc, auth, Worker(svc))
 
 

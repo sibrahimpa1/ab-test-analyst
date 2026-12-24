@@ -1,10 +1,11 @@
-# Local demo: reachable from this machine only, and X-User picks the person.
-# For anything shared, drop LIFT_TRUST_HEADER and set LIFT_TOKENS (see .env.example).
+# The demo weeks in memory, reachable from this machine only; the page lets you pick the person.
+# For your own data: drop LIFT_DEMO and LIFT_TRUST_HEADER, and set LIFT_TOKENS (see .env.example).
 services:
   lift:
     build: .
-    ports: ["127.0.0.1:8011:8000"]
+    ports: ["127.0.0.1:${LIFT_PORT:-8011}:8000"]
     environment:
+      LIFT_DEMO: "1"
       LIFT_TRUST_HEADER: "1"
       LIFT_DB: /app/var/service.db
     volumes: ["data:/app/var"]

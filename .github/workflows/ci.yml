@@ -26,7 +26,7 @@ jobs:
         with:
           node-version: "20"
       - run: pip install -r requirements.txt
-      - name: Tests (statistics, verdict rules, memo checks, sign-off, service, API, browser maths = Python)
+      - name: Tests
         run: python -m pytest -q
       - name: Evals against planted truth
         run: python -m lift eval > /dev/null

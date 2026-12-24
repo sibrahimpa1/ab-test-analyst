@@ -165,7 +165,7 @@ def test_two_planners_cannot_erase_each_other():
 
 @pytest.mark.parametrize("change", [
     {"id": "E-107"}, {"id": "<b>"}, {"name": "x"}, {"surface": "Moon"}, {"start": "soon"}, {"start": "9999-12-31"}, {"share": 0}, {"share": 200}, {"share": 50.5},
-    {"share": True}, {"mde": 0}, {"mde": float("nan")}, {"arms": 1}, {"arms": 400}, {"baseline": 1}, {"value": "5"},
+    {"share": True}, {"mde": 0}, {"mde": float("nan")}, {"arms": 1}, {"arms": 400}, {"baseline": 1}, {"value": "5"}, {"days": 1}, {"days": 9999},
 ])
 def test_a_plan_with_bad_values_is_refused(change):
     svc, _ = make()
@@ -179,9 +179,9 @@ def test_a_plan_with_bad_values_is_refused(change):
 def test_a_plan_cannot_fake_a_running_test():
     svc, _ = make()
     p = svc.plan()
-    out = svc.save_plan("ana", [dict(t, status="running", days=1, extra="x") for t in p["tests"] if t["status"] == "planned"], p["version"])
+    out = svc.save_plan("ana", [dict(t, status="running", extra="x") for t in p["tests"] if t["status"] == "planned"], p["version"])
     mine = [t for t in out["tests"] if t["id"].startswith("P-")]
-    assert all(t["status"] == "planned" and "days" not in t and "extra" not in t for t in mine)
+    assert all(t["status"] == "planned" and "extra" not in t for t in mine)
 
 
 def test_auto_plan_only_proposes():

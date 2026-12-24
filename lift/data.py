@@ -170,6 +170,7 @@ def overlap_grid(a, b, start, days, change=0.0, share=0.92):
     return grid
 
 
+DECIDED = {"E-099": "posted", "E-101": "posted", "E-102": "posted", "E-105": "awaiting sign-off"}  # before the service took over
 EXPORTS = {e["id"]: generate(e) for e in EXPERIMENTS}
 
 

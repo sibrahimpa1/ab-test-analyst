@@ -97,8 +97,11 @@ def _planned(t):
         raise ValueError("start must be a date such as 2027-01-04") from None
     if not "2020-01-01" <= start <= "2099-12-31":
         raise ValueError("start is out of range")
-    return {"id": t["id"], "name": name, "surface": t["surface"], "start": start, "value": whole("value", 1, 5), "share": whole("share", 10, 100), "arms": whole("arms", 2, 5),
+    out = {"id": t["id"], "name": name, "surface": t["surface"], "start": start, "value": whole("value", 1, 5), "share": whole("share", 10, 100), "arms": whole("arms", 2, 5),
             "mde": _number(0.01, 1)(t.get("mde")), "baseline": _number(0.001, 0.9)(t.get("baseline")), "status": "planned", "pinned": t.get("pinned") is True}
+    if t.get("days") is not None:  # set by the planner, which knows about looks and earlier visits
+        out["days"] = whole("days", 14, 364)
+    return out
 
 
 SETTING_CHECKS = {"sync_hour": _hour, "srm_p": _number(1e-6, 0.05), "guardrail_alpha": _number(0.001, 0.2), "guardrail_tau2": _number(1e-6, 1),
@@ -165,6 +168,13 @@ def platform_rows():
                     r["revenue"], r["revenue_sq"] = round(r["revenue"] * keep, 2), round(r["revenue_sq"] * keep, 2)
         out[e["id"]] = rows
     return out
+
+
+def safety_stop(a):
+    """Stopping on the refund alert is not a peek at a good-looking result, so the check doesn't say it was."""
+    for c in a["checks"]:
+        if c["id"] == "peeking":
+            c.update(ok=True, text=f"Stopped on day {a['days']} on the refund alert, which allows for looking every day.", detail={"safety": True})
 
 
 class Service:
@@ -367,14 +377,14 @@ class Service:
             self.jobs.enqueue("analysis.run", {"exp": eid, "reason": "stopped on a guardrail"}, key=f"analysis:{eid}:stop")
 
     # ---------------------------------------------------------------- analysis and decision
-    def analysis(self, eid, status=None, early=False):
+    def analysis(self, eid, status=None):
         """The analysis of an experiment on its current window. status: read it as if it were stopped now."""
         x = self.s.get("exp", eid)
         e = dict(self.experiments[eid], status=status or ("running" if x["_status"] in ("running", "paused") else "stopped"))
         win = self.window(eid)
         e["days"], e["start"] = len({r["date"] for r in win}), x["window_start"]
-        if early:
-            e["planned_days"] = e["days"]  # stopped on purpose: a guardrail or a planned look decides, not the sample
+        if not win:
+            return e, A.unread(e)
         return e, A.analyse(e, win, settings=dict(D.SETTINGS, guardrail_tolerance=self.s.setting("guardrail_tolerance")))
 
     def _analyse(self, p):
@@ -382,27 +392,46 @@ class Service:
         done = self.s.get("decision", eid)
         if done is not None:  # the job ran before and its worker died: never reset a decision already in review
             return {"exp": eid, "verdict": done["verdict"]}
-        e, a = self.analysis(eid, "stopped", early=p["reason"].startswith("stopped"))
+        e, a = self.analysis(eid, "stopped")
         if p["reason"].startswith("stopped") and any(g["harmed"] for g in a["guardrails"]):
+            safety_stop(a)
             a["verdict"], a["label"] = "dont_ship", A.VERDICTS["dont_ship"]
             a["why"] = ("Stopped early because the refund rate rose past the tolerance. The always-valid test allows stopping "
                         "as soon as it is sure, so nobody had to wait for the planned sample to keep losing money.")
         self.adapters["Claude"].call("memo", experiment=eid, verdict=a["verdict"])
-        memo = M.review(a, e, self._draft(a, e))
-        rec = {"id": eid, "name": e["name"], "verdict": a["verdict"], "label": a["label"], "why": a["why"],
-               "reason": p["reason"], "days": e["days"], "rel": a["primary"]["res"]["rel"], "ci": a["primary"]["res"]["rel_ci"],
-               "p": a["primary"]["res"]["p"], "checks": [{"name": c["name"], "ok": c["ok"], "text": c["text"]} for c in a["checks"]],
-               "memo": memo["use"], "held_back": memo["held_back"], "problems": memo["problems"],
-               "analysed_at": fmt(self.s.clock())}
+        rec = self._decision(e, a, M.review(a, e, self._draft(a, e)), p["reason"])
         with self.s.tx():
             self.s.put("decision", eid, rec, status="awaiting analyst")
             self.notify(f"{eid} {e['name']} is ready to read: {a['label']}. {a['why']}", f"ready:{eid}")
         log.info("analysis done", extra={"ctx": {"exp": eid, "verdict": a["verdict"]}})
         return {"exp": eid, "verdict": a["verdict"]}
 
+    def _decision(self, e, a, memo, reason):
+        eid = e["id"]
+        return {"id": eid, "name": e["name"], "verdict": a["verdict"], "label": a["label"], "why": a["why"],
+               "reason": reason, "days": e["days"], "rel": a["primary"]["res"]["rel"], "ci": a["primary"]["res"]["rel_ci"],
+               "p": a["primary"]["res"]["p"], "checks": [{"name": c["name"], "ok": c["ok"], "text": c["text"]} for c in a["checks"]],
+               "memo": memo["use"], "held_back": memo["held_back"], "problems": memo["problems"], "draft": memo["draft"] if memo["held_back"] else None,
+               "analysed_at": fmt(self.s.clock())}
+
+    def load_finished(self):
+        """Tests that ended before the service took over: read once, and waiting for a decision unless one was made then."""
+        from .page import finished
+        for e, a, memo, days in finished():
+            if self.s.get("decision", e["id"]) is not None:
+                continue
+            end = calendar.timegm(time.strptime(days[-1]["date"], "%Y-%m-%d")) + 86400
+            rec = dict(self._decision(e, a, memo, "planned sample reached"), analysed_at=fmt(end + 6 * 3600))
+            state = D.DECIDED.get(e["id"], "awaiting analyst")
+            if state != "awaiting analyst":
+                rec.update(submitted_by="ana", submitted_at=fmt(end + 10 * 3600))
+            if state == "posted":
+                rec.update(decision=a["verdict"], signed_by="jonah", signed_at=fmt(end + 14 * 3600), override=False, override_reason="", posted_at=fmt(end + 14 * 3600 + 60))
+            self.s.put("decision", e["id"], rec, status=state)
+
     def _draft(self, a, e):
         """Claude's memo in live mode. If the model is down the decision still goes out, with the code-written memo."""
-        if os.environ.get("LIFT_LIVE") != "1":
+        if os.environ.get("LIFT_LIVE") != "1" or not a["days"]:
             return None
         try:
             return live.write_memo(a, e)
@@ -608,5 +637,6 @@ def demo_run(store=None):
             svc.sign("jonah", "E-107")
             attempt(svc.update_setting, "jonah", "guardrail_tolerance", 0.2)
     until(END)
+    svc.load_finished()
     svc.update_setting("rosa", "channel", "#growth")
     return svc

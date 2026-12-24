@@ -95,6 +95,8 @@ def _p(p):
 
 def fallback(a, e):
     """A plain memo written by code from the analysis: always correct, never pretty."""
+    if not a["days"]:
+        return {"verdict": a["verdict"], "headline": a["label"] + ": " + e["name"], "body": f"{e['name']}. {a['why']}", "written_by": "code"}
     p = a["best"]
     r = p["res"]
     fails = [c["text"] for c in a["checks"] if not c["ok"]]
@@ -106,6 +108,6 @@ def fallback(a, e):
 
 
 def review(a, e, draft=None):
-    draft = draft or RECORDED.get(e["id"])
+    draft = (draft or RECORDED.get(e["id"])) if a["days"] else None  # nothing measured, nothing to write about
     problems = check(draft, a, e) if draft else ["No draft."]
     return {"draft": draft, "problems": problems, "use": draft if not problems else fallback(a, e), "held_back": bool(problems)}

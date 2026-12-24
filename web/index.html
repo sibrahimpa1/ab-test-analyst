@@ -4,18 +4,19 @@
 <meta charset="utf-8">
 <!--CSP-->
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Lift · experiment review</title>
-<meta name="description" content="An A/B test analyst that checks the statistics before you ship: sample ratio, power, peeking, novelty, multiple comparisons and guardrails in code, a verdict by fixed rules, a checked memo, and a sign-off.">
+<title>Lift</title>
+<meta name="description" content="A results desk for A/B tests: checks, planned looks, segments, a test calendar and signed decisions.">
 <style>/*CSS*/</style>
 </head>
 <body>
-<div id="banner">Demo on synthetic data: Fernwood Outdoor is a made-up store and its experiments are simulated with a known truth. Memos are recorded Claude output, replayed. <a href="https://github.com/sibrahimpa1/ab-test-analyst">Source on GitHub</a></div>
+<a class="skip" href="#view" data-act="skip">Skip to content</a>
 <header id="mast">
-  <div class="mastrow"><span class="date" id="date"></span><a class="title" href="#registry">Lift</a><span class="who" id="who"></span></div>
-  <nav id="nav"><a href="#registry" data-v="registry">Experiments</a><a href="#planner" data-v="planner">Plan a test</a><a href="#rules" data-v="rules">How verdicts are decided</a><a href="#evals" data-v="evals">Evals</a><a href="#monitor" data-v="monitor">Monitoring</a><a href="#admin" data-v="admin">Admin</a></nav>
+  <div class="plate"><span id="who"></span><a class="title" href="#registry" aria-label="Lift, desk">Lift</a><span id="folio"></span></div>
+  <nav id="nav" aria-label="Sections"></nav>
 </header>
-<main id="view"></main>
-<div id="toast" role="status"></div>
+<main id="view" tabindex="-1"></main>
+<div id="tip" role="tooltip" hidden></div>
+<div id="toast" role="status" aria-live="polite"></div>
 <script>/*DATA*/</script>
 <script>/*PLANNER*/</script>
 <script>/*ENGINE*/</script>
