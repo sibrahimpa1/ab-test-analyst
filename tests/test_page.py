@@ -26,7 +26,7 @@ def draw(*routes):
 
 
 def test_every_route_draws():
-    routes = ["#registry", "#planner", "#rules", "#evals", "#monitor", "#admin", "#calendar", "#portfolio"] + [f"#admin/{t}" for t in ("rules", "evals", "jobs", "audit", "roles", "settings")] + [f"#exp/{e['id']}" for e in EXPERIMENTS]
+    routes = ["#registry", "#tests", "#read", "#planner", "#rules", "#evals", "#monitor", "#admin", "#calendar", "#portfolio"] + [f"#admin/{t}" for t in ("rules", "evals", "jobs", "audit", "roles", "settings")] + [f"#exp/{e['id']}" for e in EXPERIMENTS]
     out = draw(*routes)
     assert all(len(out[r]) > 400 for r in routes)
     assert not [r for r in routes if re.search(r"\bNaN\b|undefined|\[object|Infinity", out[r])]

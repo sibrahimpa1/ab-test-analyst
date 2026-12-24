@@ -135,6 +135,13 @@ def test_a_count_cannot_be_passed_off_as_a_lift(claim):
     assert M.check(memo, a, E101)
 
 
+def test_a_clear_effect_in_a_very_large_test_is_read_not_a_crash():
+    """The always-valid p overflowed: 4% against 6% with five million users per variant stopped the sync."""
+    from lift import stats
+    one = stats.proportion(200_000, 5_000_000, 300_000, 5_000_000)
+    assert stats.msprt_p([one["diff"]], [one["se"] ** 2], 1e-4) < 1e-12
+
+
 def test_changing_the_tolerance_later_does_not_clear_a_decided_test():
     svc, clock = clocked()
     for r in svc.source["E-109"]:  # refunds up by about half

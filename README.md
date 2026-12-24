@@ -9,6 +9,7 @@ A results desk for A/B tests. Lift reads experiment exports, checks whether a re
 ## What it does
 
 - **Checks.** Traffic split, sample size, early stopping, novelty, many comparisons, refund rate, visits before the test, and a traffic mix that shifted during a ramp-up (Simpson's paradox). The first rule that applies decides the verdict.
+- **Your own test.** Drop in a CSV with a row per day and variant and get the same verdict: split, sample size, peeking, novelty, shifted traffic, and how many days are left. In the demo the file never leaves the browser.
 - **Planned looks.** A test can stop early when it passes a boundary on a day set in advance. Any other day is a peek, and the page shows what stopping there would have claimed.
 - **Less noise.** Visits before the test narrow the interval (CUPED).
 - **Segments.** Effects by device, customer and market, adjusted for how many were looked at and pulled toward the overall effect. When the split breaks, it names the segment where users went missing.
@@ -22,6 +23,7 @@ A results desk for A/B tests. Lift reads experiment exports, checks whether a re
 |---|---|
 | ![One test: its gauge, memo, decision and checks](docs/screenshots/test.png) | ![The test calendar with its conflicts](docs/screenshots/calendar.png) |
 | ![The year: claimed, expected and holdout](docs/screenshots/portfolio.png) | ![The planner with four planned looks](docs/screenshots/planner.png) |
+| ![A test read from a CSV: a win on day 5 that is too early to call](docs/screenshots/read.png) | ![Every test as a card](docs/screenshots/tests.png) |
 
 ## Run it
 
@@ -34,6 +36,7 @@ Or without Docker, on Python 3.9 or later:
 ```bash
 pip install -r requirements.txt
 python -m lift demo              # the whole flow in the terminal
+python -m lift read my-test.csv  # a verdict on your own export
 python -m lift eval              # verdicts and statistics against the planted truth
 python -m lift site              # rebuild the static page
 python -m pytest -q              # the page tests need Node.js
@@ -47,6 +50,7 @@ For your own data, create a token per person with `python -m lift token ana` and
 |---|---|
 | Statistics, standard library only | `lift/stats.py`, `sequential.py`, `segments.py`, `overlap.py`, `portfolio.py`, `schedule.py` |
 | Checks and verdict | `lift/analysis.py` |
+| Reading a CSV, in Python and in the browser | `lift/reader.py`, `web/reader.js` |
 | Memos and their checks | `lift/memo.py`, `live.py` |
 | Service: sync, alerts, decisions, plan | `lift/service.py`, `api.py`, `platform/` (SQLite, jobs, audit, roles, sign-in) |
 | Page, without a framework or a CDN | `web/`, built into one file by `lift/sitebuild.py` |
@@ -60,6 +64,7 @@ For your own data, create a token per person with `python -m lift token ana` and
 
 - GrowthBook and Slack are mocks behind an interface; a real client implements one method, `call`.
 - The demo's memos are samples written for it, some with planted mistakes, not output of an API call. They pass through the same checks as a live draft. `LIFT_LIVE=1` with an API key asks Claude; that path is tested only with a stand-in.
+- A CSV holds one metric and daily totals, so there is no refund check, no segments and no noise reduction from earlier visits. The users needed are worked out from the control group's own rate. Up to 5 variants and 400 days.
 - SQLite and one worker: one service process, not a cluster.
 - Planned looks cover tests with one variant against control. CUPED is shown next to the main result and doesn't change the verdict.
 

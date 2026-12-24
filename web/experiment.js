@@ -1,7 +1,7 @@
 /* One test: the lift, who it worked for, what overlapped, the checks, and the decision. */
 var CHECK = { // id: [name, short value]
   srm: ["Traffic split", function (a, c) { return "p " + pv(c.detail.p); }],
-  power: ["Sample size", function (a) { return Math.round(a.have / a.need * 100) + "%"; }],
+  power: ["Sample size", function (a, c) { return !c.ok && a.have >= a.need ? plural(a.days, "day") : Math.round(a.have / a.need * 100) + "%"; }],
   multiple: ["Comparisons", function (a) { return a.comparisons.length + " adjusted"; }],
   peeking: ["Stopping", function (a, c) { return (c.detail || {}).safety ? "On the alert" : c.ok ? "As planned" : "Early"; }],
   novelty: ["Novelty", function (a) { return a.novelty ? pct(a.novelty.early, 0) + ", then " + pct(a.novelty.late, 0) : "Too early"; }],
@@ -11,7 +11,7 @@ var CHECK = { // id: [name, short value]
 };
 function sig(c) { return c.significant ? (c.res.rel > 0 ? "ship" : "dont") : "soft"; }
 function readout(it) {
-  var s = it.a.series, n = S.stop[it.e.id] || s.length, x = s[n - 1], naive = x.p < D.settings.alpha, look = ((it.a.looks || {}).done || []).find(function (k) { return k.day === n && k.crossed; }), full = x.have >= it.a.need, safe = x.seq_p < D.settings.alpha;
+  var s = it.a.series, n = S.stop[it.e.id] || s.length, x = s[n - 1], naive = x.p < D.settings.alpha, look = ((it.a.looks || {}).done || []).find(function (k) { return k.day === n && k.crossed; }), full = x.have >= it.a.need && n >= 7, safe = x.seq_p < D.settings.alpha;
   return "<b>Day " + n + "</b><span>" + pct(x.rel) + "</span><span>p " + pv(x.p) + "</span><span>always valid p " + pv(x.seq_p) + "</span>" +
     (look ? badge("Past its boundary", "good", "check") : full ? badge("Full sample", "good", "check") : naive && !safe ? badge("Too early to call", "bad", "triangle-alert") : naive ? badge("Holds", "good", "check") : badge("No difference yet"));
 }

@@ -2,7 +2,7 @@
 service sends it from /api/page. Both come from a Service, so the page has one shape to draw."""
 import functools
 
-from . import analysis as A, data as D, evals, memo as M
+from . import analysis as A, data as D, evals, memo as M, reader
 from .platform import logs
 from .service import USERS, fmt, safety_stop
 
@@ -80,6 +80,6 @@ def payload(svc, user=None):
             "settings": D.SETTINGS, "service": {k: svc.s.setting(k) for k in ("sync_hour", "srm_p", "guardrail_alpha", "guardrail_tolerance", "channel")},
             "items": items(svc), "alerts": [plain(a) for a in svc.s.list("alert", limit=None)], "overlaps": svc.overlaps(),
             "archive": [{k: v for k, v in t.items() if k != "truth"} for t in D.ARCHIVE], "holdout": p["holdout"], "plan": svc.plan(), "evals": proof(),
-            "jobs": jobs(svc), "verify": svc.audit.verify(), "integrations": svc.integrations(),
+            "examples": reader.examples(), "jobs": jobs(svc), "verify": svc.audit.verify(), "integrations": svc.integrations(),
             "audit": [{"at": fmt(e["at"]), "actor": e["actor"], "action": e["action"], "target": e.get("target"), "detail": e.get("detail"), "hash": e["hash"][:10]}
                       for e in svc.audit.entries(limit=120)]}

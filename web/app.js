@@ -1,8 +1,8 @@
 /* Routes and events. */
 var NAV = [["registry", "Overview", "layout-dashboard"], ["tests", "Tests", "flask-conical"], ["calendar", "Calendar", "calendar-days"], ["portfolio", "Portfolio", "trending-up"], ["planner", "Planner", "sliders-horizontal"], ["admin", "Admin", "settings"]];
-var VIEWS = { registry: viewDesk, tests: viewTests, exp: viewExp, calendar: viewCalendar, portfolio: viewPortfolio, planner: viewPlanner, admin: viewAdmin };
+var VIEWS = { registry: viewDesk, tests: viewTests, exp: viewExp, calendar: viewCalendar, portfolio: viewPortfolio, planner: viewPlanner, read: viewRead, admin: viewAdmin };
 function chrome() {
-  var now = S.view === "exp" ? "tests" : S.view, title = S.view === "exp" && item(S.id) ? item(S.id).e.name : (NAV.find(function (n) { return n[0] === now; }) || NAV[0])[1], n = waiting().length;
+  var now = S.view === "exp" || S.view === "read" ? "tests" : S.view, title = S.view === "read" ? "Read a test" : S.view === "exp" && item(S.id) ? item(S.id).e.name : (NAV.find(function (n) { return n[0] === now; }) || NAV[0])[1], n = waiting().length;
   document.title = title + " \u00b7 Lift";
   $("#nav").innerHTML = NAV.map(function (x) { return '<a href="#' + x[0] + '"' + (x[0] === now ? ' aria-current="page"' : "") + '><span class="ico">' + ico(x[2]) + "</span>" + x[1] + (x[0] === "tests" && n ? '<span class="count">' + n + '<span class="vh"> waiting for you</span></span>' : "") + "</a>"; }).join("");
   var u = D.users[S.user] || { name: S.user, role: "" }, choose = !D.live || auth.mode === "demo";
@@ -56,6 +56,8 @@ var CLICK = {
   again: start, signout: function () { flushSign().then(signOut); },
   clear: function () { S.q = S.show = ""; render(); },
   show: function (t) { S.show = t.dataset.k; render("#" + t.id); },
+  sample: function (t) { var x = D.examples[+t.dataset.i]; readText(x.file, x.csv); },
+  copy: function () { (navigator.clipboard ? navigator.clipboard.writeText(summary()) : Promise.reject()).then(function () { toast("Copied"); }, function () { toast("This browser doesn\u2019t allow copying here."); }); },
   arm: function (t) { S.seg[S.id] = item(S.id).e.variants[+t.dataset.i + 1]; render("#" + t.id); },
   submit: function () { act("submit", S.id, undefined, "Submitted to " + holder("decision.sign")); },
   "undo-submit": function () { act("withdraw", S.undo, undefined, "Withdrawn"); },
@@ -81,6 +83,8 @@ document.addEventListener("submit", function (ev) {
   ev.preventDefault();
   var k = f.dataset.form, id = f.dataset.id, val = function (n) { return f.elements[n] ? f.elements[n].value.trim() : ""; };
   if (k === "signin") { auth.token = val("token"); return load().then(function () { try { sessionStorage.setItem("lift", auth.token); } catch (e) {} render(); }, function (e) { signinForm(e.code === 401 ? "That token isn\u2019t valid." : e.message); }); }
+  if (k === "paste") return f.elements.csv.value.trim() ? readText("Pasted rows", f.elements.csv.value) : null;
+  if (k === "options") return; // each field is read when it changes
   if (k === "plan") return planAdd();
   if (k === "sign") {
     var d = val("decision"), why = val("reason"), over = d !== item(id).a.verdict;
@@ -108,6 +112,8 @@ document.addEventListener("change", function (ev) {
   var t = ev.target, k = t.dataset.in;
   if (k === "user") { flushSign(); calReset(); S.user = t.value; if (D.live) load().then(function () { render(); }); else render(); }
   if (k === "dec") { S.sign[S.id] = { decision: t.value, reason: $("#why").value }; $("#whybox").hidden = t.value === item(S.id).a.verdict; }
+  if (k === "file") readFile(t.files[0]);
+  if (t.dataset.read) { R[t.dataset.read] = t.dataset.read === "mde" ? +t.value : t.value; if (t.dataset.read === "control") R.split = ""; readAgain("#" + t.id); }
   if (t.dataset.cal) calEdit(t.dataset.cal, t);
   if (t.dataset.set) {
     if (!t.checkValidity() || t.value === "") { toast("That value isn\u2019t allowed here."); return render(); }
@@ -143,6 +149,16 @@ document.addEventListener("keydown", function (ev) {
   if (t && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) { ev.preventDefault(); calShift(t.dataset.id, (ev.key === "ArrowLeft" ? -1 : 1) * (ev.shiftKey ? 7 : 1)); }
   if (ev.key === "Escape") tip();
 });
+
+/* a file dropped anywhere on the Read page */
+["dragover", "drop"].forEach(function (type) {
+  document.addEventListener(type, function (ev) {
+    if (S.view !== "read" || !ev.dataTransfer || Array.from(ev.dataTransfer.types).indexOf("Files") < 0) return;
+    ev.preventDefault(); $("#view").classList.toggle("over", type === "dragover");
+    if (type === "drop") readFile(ev.dataTransfer.files[0]);
+  });
+});
+document.addEventListener("dragleave", function (ev) { if (!ev.relatedTarget) $("#view").classList.remove("over"); });
 
 /* hover text */
 function tip(text, x, y) {

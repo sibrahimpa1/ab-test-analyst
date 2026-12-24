@@ -34,7 +34,7 @@ function deskRows() {
 }
 function viewTests() {
   var h = pageHead("Tests", D.items.length + " tests, " + plural(D.items.filter(isLive).length, "running", "running"),
-    '<label class="search"><span class="vh">Search tests</span>' + ico("search") + '<input id="q" class="field" type="search" placeholder="Search" value="' + esc(S.q) + '" data-in="q"></label>');
+    '<a class="btn" href="#read">' + ico("upload") + 'Read a CSV</a><label class="search"><span class="vh">Search tests</span>' + ico("search") + '<input id="q" class="field" type="search" placeholder="Search" value="' + esc(S.q) + '" data-in="q"></label>');
   h += '<div><div class="seg" role="group" aria-label="Show">' + SHOW.map(function (s) {
     var n = D.items.filter(function (it) { return matches(it, s[0]); }).length;
     return n || s[0] === S.show ? '<button id="show-' + (s[0] || "all") + '" data-act="show" data-k="' + s[0] + '" aria-pressed="' + (s[0] === S.show) + '">' + s[1] + ' <span class="n">' + n + "</span></button>" : "";
@@ -54,7 +54,7 @@ function daysOf(it) { return ((it.exp || {}).extended || {}).until_day || (it.ex
 function viewDesk() {
   var w = waiting(), p = E.program(D.archive, 0.05), live = D.items.filter(isLive), open = D.items.filter(function (it) { return matches(it, "open"); }), paused = live.filter(function (it) { return stage(it) === "paused"; }).length;
   var clash = calIssues().filter(function (c) { return c.kind !== "wary"; }).length, name = first(who(S.user)), h = pageHead("Overview", w.length ? plural(w.length, "test") + (w.length === 1 ? " needs you, " : " need you, ") + esc(name) : "Nothing waiting for you, " + esc(name),
-    can("plan.edit") ? '<a class="btn primary" href="#planner">' + ico("plus") + "Plan a test</a>" : "");
+    '<div class="btns"><a class="btn" href="#read">' + ico("upload") + "Read a CSV</a>" + (can("plan.edit") ? '<a class="btn primary" href="#planner">' + ico("plus") + "Plan a test</a>" : "") + "</div>");
   h += '<div class="grid g4">' + kpi("Running", live.length, paused ? badge(paused + " paused", "warn", "pause") : live.length === 1 ? badge("Day " + live[0].a.days + " of " + daysOf(live[0])) : "", "var(--a1)") +
     kpi("To decide", open.length, w.length ? badge(w.length + " with you", "accent") : "", "#d97706") +
     kpi("Shipped this year", p.shipped, badge("of " + p.tests.length + " tests"), "var(--good)") +

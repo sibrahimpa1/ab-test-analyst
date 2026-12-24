@@ -227,3 +227,7 @@ td.plot{width:40%;min-width:150px}tfoot td{border:0;padding-top:6px;padding-bott
 @media(max-width:1100px){.plan{grid-template-columns:minmax(0,1fr)}form.fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 28px}.needs{order:-1}.proof{grid-template-columns:minmax(0,1fr)}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:760px){form.fields,.plan-top{grid-template-columns:minmax(0,1fr)}.plan>.stack{display:contents}.plan-top{order:-1}#planmore{order:1}.tiles{gap:12px}.tiles .hero .value{font-size:30px!important}}
 .main,.stack,.dec,.checks,.memo,.res{grid-template-columns:minmax(0,1fr)}.head>*{max-width:100%}
+.drop{display:grid;justify-items:center;gap:14px;padding:44px 24px 32px;text-align:center;border:1.5px dashed rgb(109 40 217/.35)}.drop h2{font-size:22px}.drop .mark{width:52px;height:52px}.over .drop{background:#f3eefe;border-color:var(--a1)}.drop .alert{color:var(--bad);text-align:left}
+.csv{margin:12px 0 0;padding:14px 18px;border-radius:14px;background:var(--well);color:var(--muted);font:12px/1.7 ui-monospace,Menlo,monospace;text-align:left;max-width:100%;overflow-x:auto}.mono{font:13px/1.6 ui-monospace,Menlo,monospace}
+.btn:has(input:focus-visible){outline:2px solid var(--a1);outline-offset:2px}label.btn{position:relative;cursor:pointer}.head h1,.memo h2,.well dt,.hero label{overflow-wrap:anywhere}
+.tags .badge{white-space:normal;overflow-wrap:anywhere;height:auto;max-width:100%}

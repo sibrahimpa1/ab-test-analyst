@@ -17,6 +17,7 @@ a bearer token (LIFT_TOKENS), or X-User when LIFT_TRUST_HEADER=1 behind an SSO p
     GET  /api/overlaps, /api/portfolio?alpha=    interactions between tests; the year, claimed and expected
     GET  /api/plan, PUT /api/plan {tests, version}, POST /api/plan/auto    the calendar and its conflicts
     GET  /api/design?baseline=&mde=&looks=       sample size and boundaries for a test with planned looks
+    POST /api/read {csv, control, mde, split}    a verdict on a test from a file; nothing is stored
     POST /api/sync, /api/worker/run              analyst or admin; both also run on their own
     GET  /api/jobs, /api/errors, /api/audit, /api/logs, /api/integrations
     POST /api/errors/{job}/retry|drop, PUT /api/settings/{key}
@@ -41,6 +42,7 @@ except ImportError:  # pragma: no cover
 from .platform.auth import Forbidden
 from .platform.identity import TrustedHeader, Tokens, Unauthenticated
 from .platform.store import Conflict
+from . import reader
 from .page import payload
 from .service import END, USERS, Service, demo_run
 from .sitebuild import render, tidy
@@ -70,6 +72,12 @@ if FastAPI:
 
     class Draft(Body):
         tests: Optional[list] = Field(None, max_length=60)
+
+    class File(Body):
+        csv: str = Field(max_length=reader.MAX_CHARS)
+        control: Optional[str] = Field(None, max_length=60)
+        mde: float = Field(0.08, ge=0.005, le=1)
+        split: Optional[list] = Field(None, max_length=reader.MAX_VARIANTS)
 
     class Setting(Body):
         value: Any
@@ -234,6 +242,13 @@ def make_app(svc, auth, worker=None, demo=False):
     def design(baseline: float = Query(gt=0, lt=1), mde: float = Query(ge=0.005, le=1), looks: int = Query(1, ge=1, le=10), alpha: float = Query(0.05, ge=0.001, le=0.2),
                power: float = Query(0.8, ge=0.5, le=0.99), user: str = may("read")):
         return svc.design(baseline, mde, looks, alpha, power)
+
+    @app.post("/api/read")
+    def read_file(body: File, user: str = may("read")):
+        try:
+            return tidy(reader.read(body.csv, body.control, body.mde, body.split))
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
 
     @app.post("/api/experiments/{eid}/{what}")
     def act(eid: str, what: str, body: Act = Act(), user: str = may("read")):

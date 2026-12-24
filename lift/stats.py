@@ -131,8 +131,8 @@ def msprt_p(diffs, variances, tau2):
     for d, v in zip(diffs, variances):
         if v <= 0:
             continue
-        lam = math.sqrt(v / (v + tau2)) * math.exp(tau2 * d * d / (2 * v * (v + tau2)))
-        p = min(p, 1 / lam if lam > 0 else 1.0)
+        # on the log scale: with millions of users the likelihood ratio itself is too large for a float
+        p = min(p, math.exp(min(0.0, -0.5 * math.log(v / (v + tau2)) - tau2 * d * d / (2 * v * (v + tau2)))))
     return min(1.0, p)
 
 
