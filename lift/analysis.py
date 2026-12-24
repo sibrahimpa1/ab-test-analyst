@@ -172,7 +172,7 @@ def analyse(e, rows=None, settings=SETTINGS):
     stopped_early = e["status"] == "stopped" and not full and not crossed
     seq_p = series[-1]["seq_p"] if series else None
     checks.append({"id": "peeking", "name": "Stopped on a peek", "ok": not stopped_early,
-                   "text": (f"Stopped after {days} of {e['planned_days']} planned days while the daily p-value looked good. A test that allows peeking gives p = {seq_p:.2f}." if stopped_early and seq_p is not None
+                   "text": (f"Stopped after {days} of {e['planned_days']} planned days " + ("while the daily p-value looked good" if series[-1]["p"] < settings["alpha"] else "without enough users") + f". A test that allows peeking gives p = {seq_p:.2f}." if stopped_early and seq_p is not None
                             else "Stopped on a planned look, past its boundary." if crossed and not full else "Ran to its planned sample." if e["status"] == "stopped" else "Still collecting; no decision yet.")})
     # 5. novelty: is the effect still there after the first week?
     nov = None
@@ -219,7 +219,8 @@ def analyse(e, rows=None, settings=SETTINGS):
                        "text": (f"Totals say {pooled['rel'] * 100:+.1f}%, the same days compared say {same['rel'] * 100:+.1f}%. The split changed during the test, so days are compared like for like." if moved
                                 else "Totals and day-by-day comparison agree.")})
     where = segments.analyse(e, rows, settings, expected_split(e, rows))
-    verdict, why = decide(e, srm_ok and not skew, full or bool(crossed), stopped_early, comps, gbad, nov)
+    done = bool(crossed) or (full and (e["status"] == "stopped" or days >= e["planned_days"]))  # enough users early is still a peek
+    verdict, why = decide(e, srm_ok and not skew, done, stopped_early, comps, gbad, nov)
     primary = next(c for c in comps if c["metric"] == "Conversion rate")
     best = max((c for c in comps if c["metric"] == "Conversion rate"), key=lambda c: c["res"]["rel"])
     return {"id": e["id"], "verdict": verdict, "label": VERDICTS[verdict], "why": why, "checks": checks, "totals": tot, "comparisons": comps,

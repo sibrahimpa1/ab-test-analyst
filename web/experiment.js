@@ -82,7 +82,8 @@ function memoHTML(it) {
     (m.held_back && m.draft ? "<details><summary>" + ico("chevron-down") + (m.draft.written_by === "model" ? "Claude\u2019s draft" : "The sample draft") + " was held back</summary><ul>" + m.problems.map(function (p) { return "<li>" + esc(p) + "</li>"; }).join("") + "</ul><blockquote><b>" + esc(m.draft.headline) + "</b> " + esc(m.draft.body) + "</blockquote></details>" : "");
 }
 function reasonForm(kind, id, name, hint, icon, open) {
-  return '<details class="ask" name="ask"' + (open ? " open" : "") + '><summary class="btn' + (kind === "stop" ? " quiet" : "") + '">' + ico(icon) + name + '</summary><form data-form="' + kind + '" data-id="' + id + '"><label for="r-' + kind + '">' + hint + '</label><input id="r-' + kind + '" class="field" name="reason" required maxlength="300" autocomplete="off"><button class="btn">' + name + "</button></form></details>";
+  var typed = S.notes[id + ":" + kind] || "";
+  return '<details class="ask" name="ask"' + (open || typed ? " open" : "") + '><summary class="btn' + (kind === "stop" ? " quiet" : "") + '">' + ico(icon) + name + '</summary><form data-form="' + kind + '" data-id="' + id + '"><label for="r-' + kind + '">' + hint + '</label><input id="r-' + kind + '" class="field" name="reason" required maxlength="300" data-in="note" data-note="' + kind + '" value="' + esc(typed) + '" autocomplete="off"><button class="btn">' + name + "</button></form></details>";
 }
 function facts(rows) { return '<dl class="facts">' + rows.map(function (x) { return "<div><dt>" + x[0] + "</dt><dd>" + x[1] + "</dd></div>"; }).join("") + "</dl>"; }
 function decide(it) {
@@ -116,7 +117,7 @@ var PARTS = { "": ["Result", function (it) { return secLift(it) + secCompare(it)
 function viewExp() {
   var it = item(S.id);
   if (!it) return '<div class="card solo">' + empty("search", "No test " + esc(S.id), '<a class="btn" href="#tests">All tests</a>') + "</div>";
-  var a = it.a, e = it.e, b = a.best, r = b.res, live = isLive(it), last = it.daily.length ? it.daily[it.daily.length - 1].date : e.start, part = PARTS[S.sub] ? S.sub : "", ok = a.checks.filter(function (c) { return c.ok; }).length;
+  var a = it.a, e = it.e, b = a.best, r = b.res, live = isLive(it), last = it.daily.length ? it.daily[it.daily.length - 1].date : e.start, part = own(PARTS, S.sub) ? S.sub : "", ok = a.checks.filter(function (c) { return c.ok; }).length;
   var h = '<header class="head"><a class="back" href="#tests" aria-label="All tests">' + ico("arrow-left") + '</a><div class="grow"><h1>' + esc(e.name) + "</h1><p>" + esc(e.hypothesis) + "</p></div></header>";
   h += '<div class="exp"><section class="card a-res"><div class="read"><div>' + (a.days ? chart(gauge(gaugeOf(it))) : '<div class="empty">' + tile("users", "accent") + "<p>No users yet</p></div>") + '</div><div class="memo"><div class="tags">' + badge(e.id, "line") + badge(e.area, "line") + badge(dshort(e.start) + " to " + dshort(last), "line") + badge(who(e.owner), "line") + "</div>" + memoHTML(it) + "</div></div>" +
     '<dl class="wells"><div class="well"><dt>' + esc(e.variants[0]) + "</dt><dd>" + (a.days ? rate(r.control) : "\u2013") + '</dd></div><div class="well"><dt>' + esc(b.variant) + "</dt><dd>" + (a.days ? rate(r.treatment) : "\u2013") + '</dd></div><div class="well"><dt>Adjusted p</dt><dd>' + (a.days && b.p_adj != null ? pv(b.p_adj) : "\u2013") + '</dd></div><div class="well"><dt>Users per variant</dt><dd>' + int(a.have) + ' <span class="muted small">of ' + int(a.need) + "</span>" + meter(a.have / a.need) + "</dd></div></dl></section>";

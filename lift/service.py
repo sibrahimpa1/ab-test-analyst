@@ -227,9 +227,11 @@ class Service:
         return out
 
     def _missing_days(self, x, yesterday):
-        """Yesterday, plus any day since the last sync that a stopped service missed."""
+        """Yesterday, plus any day since the last sync that a stopped service missed. Nothing from before a restart."""
         seen = [c["date"] for c in self.checks(x["id"])]
-        if not seen:
+        if yesterday < x["window_start"]:
+            return []
+        if not seen:  # the first sync also reads the days before it: see _sync
             return [yesterday]
         day, out = max(next_day(max(seen)), x["window_start"]), []
         while day < yesterday:
@@ -249,31 +251,58 @@ class Service:
 
     def _sync(self, p):
         eid, day = p["exp"], p["date"]
-        got = self.adapters["GrowthBook"].call("export", experiment=eid, date=day)
-        rows = got if isinstance(got, list) else [r for r in self.source[eid] if r["date"] == day]
+        if self._too_late(eid, day):
+            return {"exp": eid, "skipped": day}
+        rows = self._export(eid, day)
         if not rows:  # exports land late: retry with backoff, then show up in the error queue
             raise RuntimeError(f"no rows for {eid} on {day} yet")
+        if not self.checks(eid):  # the test began before the service did
+            have, d = {r["date"] for r in self.rows(eid)}, self.s.get("exp", eid)["window_start"]
+            while d < day:
+                rows, d = rows + ([] if d in have else self._export(eid, d)), next_day(d)
         with self.s.tx():  # rows, checks, alerts and their notices are saved together or not at all
+            if self._too_late(eid, day):
+                return {"exp": eid, "skipped": day}
             return self._record(eid, day, rows)
 
-    def _record(self, eid, day, rows):
-        for r in rows:
-            self.s.put("row", f"{eid}:{day}:{r['variant']}", dict(r, exp=eid))
-        e, x = self.experiments[eid], self.s.get("exp", eid)
-        win = self.window(eid)
-        days = sorted({r["date"] for r in win})
+    def _export(self, eid, day):
+        got = self.adapters["GrowthBook"].call("export", experiment=eid, date=day)
+        return got if isinstance(got, list) else [r for r in self.source[eid] if r["date"] == day]
+
+    def _too_late(self, eid, day):
+        """A day that lands after the test was read, or from before its restart, must not change the result."""
+        x = self.s.get("exp", eid)
+        return x["_status"] not in ("running", "paused") or day < x["window_start"]
+
+    def _numbers(self, e, win):
+        """The split and the refund rate on these rows."""
         tot = A.totals(win, e["variants"])
         counts = [tot[v]["users"] for v in e["variants"]]
         srm = S.srm(counts, A.expected_split(e, win))
-        g = self.guardrail(e, win)
-        rec = {"id": f"{eid}:{day}", "exp": eid, "date": day, "day": len(days), "users": counts, "srm_p": srm["p"], **g}
-        self.s.put("check", rec["id"], rec)
+        return tot, counts, srm, self.guardrail(e, win)
+
+    def _record(self, eid, day, rows):
+        for r in rows:
+            self.s.put("row", f"{eid}:{r['date']}:{r['variant']}", dict(r, exp=eid))
+        e, x = self.experiments[eid], self.s.get("exp", eid)
+        win = self.window(eid)
+        days = sorted({r["date"] for r in win})
+        tot, counts, srm, g = self._numbers(e, win)
+        need = S.sample_size(e["baseline"], e["mde"], D.SETTINGS["alpha"], D.SETTINGS["power"])
+        later = [c["date"] for c in self.checks(eid) if c["date"] > day]
+        for date in [day, *later]:  # a day that landed late also changes the checks of the days after it
+            upto = [r for r in win if r["date"] <= date]
+            _, n, split, refunds = self._numbers(e, upto) if later else (tot, counts, srm, g)
+            old = self.s.get("check", f"{eid}:{date}") or {}
+            self.s.put("check", f"{eid}:{date}", {**{k: v for k, v in old.items() if not k.startswith("_")}, "id": f"{eid}:{date}", "exp": eid, "date": date,
+                                                  "day": days.index(date) + 1, "users": n, "srm_p": split["p"], **refunds, "need": need, "have": min(n)})
         now = self.s.clock()
         where = segments.analyse(e, win, D.SETTINGS, A.expected_split(e, win))
         plan = A.looks(e, A.cumulative(e, win), tot, S.sample_size(e["baseline"], e["mde"], D.SETTINGS["alpha"], D.SETTINGS["power"])) if win else None
         at = next((x for x in plan["done"] if x["day"] == len(days)), None) if plan else None
         if at:
-            rec["look"] = at
+            last = {k: v for k, v in self.s.get("check", f"{eid}:{days[-1]}").items() if not k.startswith("_")}
+            self.s.put("check", last["id"], dict(last, look=at))
             self.audit.record("system", "look.taken", eid, {"look": at["look"], "z": round(at["z"], 3), "bound": round(at["bound"], 3), "crossed": at["crossed"]})
             if at["crossed"]:
                 key = f"look:{eid}:{x['restarts']}"
@@ -284,24 +313,23 @@ class Service:
                                                              "counts": counts, "expected": [round(v) for v in srm["expected"]], "p": srm["p"], "where": where and where["split_source"]}, status="open")
             self.notify(f"{eid} {e['name']}: traffic split broken on day {len(days)} ({counts[0]:,} vs {counts[1]:,}, p = {srm['p']:.1e}). "
                         "Results can't be read; pause it and find the cause.", f"alert:srm:{eid}:{x['restarts']}")
-        if g["harmed"] and not self.s.get("alert", f"guardrail:{eid}"):
-            self.s.put("alert", f"guardrail:{eid}", {"id": f"guardrail:{eid}", "exp": eid, "kind": "guardrail", "raised_at": fmt(now), "day": len(days),
-                                                    "rel": g["g_rel"], "seq_p": g["g_seq_p"], "naive_first": g["naive_first"]}, status="open")
+        again = f":{x['restarts']}" if x["restarts"] else ""  # after a restart the same alert can be raised again
+        alarm = f"guardrail:{eid}{again}"
+        if g["harmed"] and not self.s.get("alert", alarm):
+            self.s.put("alert", alarm, {"id": alarm, "exp": eid, "kind": "guardrail", "raised_at": fmt(now), "day": len(days),
+                                        "rel": g["g_rel"], "seq_p": g["g_seq_p"], "naive_first": g["naive_first"]}, status="open")
             self.notify(f"{eid} {e['name']}: refund rate {g['g_rel'] * 100:+.0f}% on day {len(days)}, always-valid p = {g['g_seq_p']:.3f}. "
-                        "Recommend stopping now rather than at day " + str(e["planned_days"]) + ".", f"alert:guardrail:{eid}")
-        need = S.sample_size(e["baseline"], e["mde"], D.SETTINGS["alpha"], D.SETTINGS["power"])
+                        "Recommend stopping now rather than at day " + str(e["planned_days"]) + ".", f"alert:{alarm}")
         have = min(counts)
-        rec.update(need=need, have=have)
-        self.s.put("check", rec["id"], rec)
         if len(days) >= x["planned_days"] and x["_status"] == "running":
             if have >= need:
                 self._save("exp", dict(x, finished=day), "complete")
                 self.jobs.enqueue("analysis.run", {"exp": eid, "reason": "planned sample reached"}, key=f"analysis:{eid}:{x['restarts']}")
-            elif not x.get("extended"):
+            elif len(days) >= (x.get("extended") or {}).get("until_day", 0):  # traffic can fall after the first estimate
                 more = -(-need * len(days) // max(1, have))  # days at the traffic seen so far
                 self._save("exp", dict(x, extended={"at": fmt(now), "day": len(days), "have": have, "need": need, "until_day": more}), "running")
-                self.notify(f"{eid} {e['name']} reached its planned {x['planned_days']} days with {have:,} of the {need:,} users per variant it needs. "
-                            f"It keeps running to about day {more}; reading it now would be reading noise.", f"extended:{eid}")
+                self.notify(f"{eid} {e['name']} reached day {len(days)} of its planned {x['planned_days']} with {have:,} of the {need:,} users per variant it needs. "
+                            f"It keeps running to about day {more}; reading it now would be reading noise.", f"extended:{eid}{again}" + (f":{more}" if x.get("extended") else ""))
                 self.audit.record("system", "experiment.extended", eid, {"have": have, "need": need, "until_day": more})
         log.info("export synced", extra={"ctx": {"exp": eid, "date": day, "day": len(days), "srm_p": round(srm["p"], 6), "g_seq_p": round(g["g_seq_p"], 4)}})
         return {"exp": eid, "day": len(days), "srm_p": srm["p"]}
@@ -356,9 +384,9 @@ class Service:
             x = self._running(eid, *only)
             today = iso(self.s.clock())
             for a in self.s.list("alert", status="open", limit=None):
-                if a["exp"] == eid and a["kind"] == "srm":
+                if a["exp"] == eid:  # every alert was about the days now set aside
                     self._save("alert", dict(a, resolved_at=fmt(self.s.clock()), resolution=fix), "resolved")
-            self._save("exp", dict(x, window_start=today, restarts=x["restarts"] + 1, restarted_at=fmt(self.s.clock()), fix=fix, set_aside=len({r["date"] for r in self.window(eid)})), "running")
+            self._save("exp", dict(x, window_start=today, restarts=x["restarts"] + 1, restarted_at=fmt(self.s.clock()), fix=fix, extended=None, set_aside=len({r["date"] for r in self.window(eid)})), "running")
             self.audit.record(user, "experiment.restarted", eid, {"why": fix, "from": today}, self._role(user))
 
     def stop(self, user, eid, reason):
@@ -370,22 +398,38 @@ class Service:
         with self.s.tx():
             x = self._running(eid, *only)
             self._save("exp", dict(x, stopped_at=fmt(self.s.clock()), stopped_by=user, stop_reason=reason), "stopped")
-            for a in self.s.list("alert", status="open", limit=None):
-                if a["exp"] == eid:
-                    self._save("alert", dict(a, resolved_at=fmt(self.s.clock()), resolution=f"stopped by {USERS[user]['name']}"), "resolved")
+            mine = [a for a in self.s.list("alert", status="open", limit=None) if a["exp"] == eid]
+            why = "stopped on a guardrail" if any(a["kind"] == "guardrail" for a in mine) else "stopped early"
+            for a in mine:
+                self._save("alert", dict(a, resolved_at=fmt(self.s.clock()), resolution=f"stopped by {USERS[user]['name']}"), "resolved")
             self.audit.record(user, "experiment.stopped", eid, {"why": reason}, self._role(user))
-            self.jobs.enqueue("analysis.run", {"exp": eid, "reason": "stopped on a guardrail"}, key=f"analysis:{eid}:stop")
+            self.jobs.enqueue("analysis.run", {"exp": eid, "reason": why}, key=f"analysis:{eid}:stop")
 
     # ---------------------------------------------------------------- analysis and decision
     def analysis(self, eid, status=None):
         """The analysis of an experiment on its current window. status: read it as if it were stopped now."""
         x = self.s.get("exp", eid)
+        if x is None:
+            return self._finished(eid)
         e = dict(self.experiments[eid], status=status or ("running" if x["_status"] in ("running", "paused") else "stopped"))
         win = self.window(eid)
         e["days"], e["start"] = len({r["date"] for r in win}), x["window_start"]
         if not win:
             return e, A.unread(e)
-        return e, A.analyse(e, win, settings=dict(D.SETTINGS, guardrail_tolerance=self.s.setting("guardrail_tolerance")))
+        return e, A.analyse(e, win, settings=dict(D.SETTINGS, guardrail_tolerance=self._tolerance(eid)))
+
+    def _finished(self, eid):
+        """A test that ended before the service took over."""
+        from .page import finished
+        for e, a, _, _ in finished():
+            if e["id"] == eid:
+                return e, a
+        raise KeyError(eid)
+
+    def _tolerance(self, eid):
+        """The tolerance a decided test was read with. Changing the setting later must not rewrite its checks."""
+        t = (self.s.get("decision", eid) or {}).get("tolerance")
+        return self.s.setting("guardrail_tolerance") if t is None else t
 
     def _analyse(self, p):
         eid = p["exp"]
@@ -409,7 +453,7 @@ class Service:
     def _decision(self, e, a, memo, reason):
         eid = e["id"]
         return {"id": eid, "name": e["name"], "verdict": a["verdict"], "label": a["label"], "why": a["why"],
-               "reason": reason, "days": e["days"], "rel": a["primary"]["res"]["rel"], "ci": a["primary"]["res"]["rel_ci"],
+               "reason": reason, "tolerance": self.s.setting("guardrail_tolerance") if self.s.get("exp", eid) else None, "days": e["days"], "rel": a["primary"]["res"]["rel"], "ci": a["primary"]["res"]["rel_ci"],
                "p": a["primary"]["res"]["p"], "checks": [{"name": c["name"], "ok": c["ok"], "text": c["text"]} for c in a["checks"]],
                "memo": memo["use"], "held_back": memo["held_back"], "problems": memo["problems"], "draft": memo["draft"] if memo["held_back"] else None,
                "analysed_at": fmt(self.s.clock())}
@@ -548,7 +592,10 @@ class Service:
     # ---------------------------------------------------------------- admin
     def error_action(self, user, job_id, what):
         self._require(user, "errors.manage")
-        (self.jobs.retry if what == "retry" else self.jobs.drop)(job_id, user)
+        if self.jobs.get(job_id) is None:
+            raise KeyError(job_id)
+        if not (self.jobs.retry if what == "retry" else self.jobs.drop)(job_id, user):
+            raise ValueError("only a failed job can be retried" if what == "retry" else "that job already ran")
 
     def update_setting(self, user, k, v):
         self._require(user, "settings.edit")

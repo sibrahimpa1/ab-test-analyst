@@ -203,6 +203,7 @@ def make_app(svc, auth, worker=None, demo=False):
 
     @app.get("/api/experiments/{eid}/checks")
     def checks(eid: str, user: str = may("read")):
+        svc.analysis(eid)  # an unknown test is a 404, not an empty list
         return svc.checks(eid)
 
     @app.get("/api/experiments/{eid}/analysis")

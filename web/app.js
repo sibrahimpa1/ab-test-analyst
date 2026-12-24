@@ -15,7 +15,7 @@ function route() {
   S.sub = p[1] || "";
   if (v === "rules" || v === "evals") { S.view = "admin"; S.sub = v; }
   else if (v === "exp") { S.view = "exp"; S.id = p[1]; S.sub = p[2] || ""; }
-  else S.view = VIEWS[v] ? v : "registry"; // #monitor is now part of the desk
+  else S.view = own(VIEWS, v) ? v : "registry"; // #monitor is now part of the desk
 }
 function render(focus) {
   if (!D) return;
@@ -53,12 +53,12 @@ function start() {
 /* ---------------------------------------------------------------- events */
 var CLICK = {
   skip: function (_, ev) { ev.preventDefault(); $("#view").focus(); },
-  again: start, signout: signOut,
+  again: start, signout: function () { flushSign().then(signOut); },
   clear: function () { S.q = S.show = ""; render(); },
   show: function (t) { S.show = t.dataset.k; render("#" + t.id); },
   arm: function (t) { S.seg[S.id] = item(S.id).e.variants[+t.dataset.i + 1]; render("#" + t.id); },
   submit: function () { act("submit", S.id, undefined, "Submitted to " + holder("decision.sign")); },
-  "undo-submit": function () { act("withdraw", S.id, undefined, "Withdrawn"); },
+  "undo-submit": function () { act("withdraw", S.undo, undefined, "Withdrawn"); },
   withdraw: function () { act("withdraw", S.id, undefined, "Withdrawn"); },
   "undo-sign": function () { if (S.pending) { clearTimeout(S.pending.t); S.pending = null; toast("Not signed"); render(); } },
   "cal-pick": function (t) { C.sel = t.dataset.id; render('.tb[data-id="' + C.sel + '"]'); },
@@ -95,6 +95,7 @@ document.addEventListener("input", function (ev) {
   if (k === "q") { S.q = t.value; swap("#rows", deskRows()); }
   if (k === "stop") { var it = item(S.id); S.stop[S.id] = +t.value; swap("#lift", chart(liftChart(it))); $("#read").innerHTML = readout(it); }
   if (k === "alpha") { S.alpha = +t.value / 100; $("#alphav").textContent = S.alpha.toFixed(2); swap("#year", yearHTML()); }
+  if (k === "note") S.notes[S.id + ":" + t.dataset.note] = t.value;
   if (k === "why") S.sign[S.id] = { decision: t.form.elements.decision.value, reason: t.value };
   if (t.dataset.plan) {
     var p = t.dataset.plan;
@@ -165,7 +166,7 @@ window.addEventListener("resize", function () { if (window.innerWidth !== width)
 // A link can open a state: #exp/E-103?stop=5 puts the slider on day 5, ?as=jonah reads as Jonah.
 (location.hash.split("?")[1] || "").split("&").forEach(function (kv) {
   var p = kv.split("="), id = (location.hash.match(/exp\/(E-\d+)/) || [])[1];
-  if (p[0] === "as" && D && D.users[p[1]]) S.user = p[1];
+  if (p[0] === "as" && D && own(D.users, p[1])) S.user = p[1];
   if (p[0] === "stop" && id && D && item(id)) S.stop[id] = Math.max(1, Math.min(item(id).a.series.length, Math.round(+p[1]) || 1));
 });
 start();

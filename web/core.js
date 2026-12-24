@@ -1,10 +1,11 @@
 /* Shared by every view: formatting, state, permissions, and the actions. In the demo an action
    changes the data in this page; on the service it calls the API and reads the page again. */
 var P = window.LiftPlanner, E = window.LiftEngine, D = window.LIFT;
-var S = { user: "ana", view: "registry", sub: "", id: null, stop: {}, seg: {}, q: "", show: "", alpha: 0.05, sign: {}, pending: null, busy: false,
+var S = { user: "ana", view: "registry", sub: "", id: null, stop: {}, seg: {}, q: "", show: "", alpha: 0.05, sign: {}, notes: {}, undo: null, pending: null, busy: false,
   plan: { base: 3.2, mde: 8, surface: "Product page", share: 100, arms: 2, looks: 4, cuped: true, alpha: 0.05, power: 0.8, name: "", value: 3 } };
 var auth = { mode: null, token: null };
 
+function own(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
 function $(s) { return document.querySelector(s); }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
 function pct(x, d) { var v = (Math.abs(x) * 100).toFixed(d == null ? 1 : d); return (+v === 0 ? "" : x < 0 ? "\u2212" : "+") + v + "%"; }
@@ -97,18 +98,20 @@ var LOCAL = {
   restart: function (id, b) {
     need("experiment.restart");
     var it = item(id);
-    Object.assign(it.exp, { status: "running", restarted_at: stampNow(), fix: b.reason, set_aside: it.a.days });
+    Object.assign(it.exp, { status: "running", restarted_at: stampNow(), fix: b.reason, set_aside: it.a.days, extended: null });
     var zero = Object.assign({}, it.a.best.res, { rel: 0, rel_ci: [0, 0], p: 1 }); // the count starts again; the old days are set aside
     Object.assign(it.a, { days: 0, have: 0, series: [], comparisons: [], looks: null, segments: null, mix: null, best: Object.assign({}, it.a.best, { res: zero }) });
     it.daily = []; it.checks = []; it.a.checks = it.a.checks.filter(function (c) { return c.id === "power"; });
-    D.alerts.forEach(function (x) { if (x.exp === id && x.kind === "srm") x.status = "resolved"; });
+    D.alerts.forEach(function (x) { if (x.exp === id) x.status = "resolved"; });
     note("experiment.restarted", id, { why: b.reason });
   },
   stop: function (id, b) {
     need("experiment.stop");
     var it = item(id), a = it.a, m = "Stopped on day " + a.days + " with " + int(a.have) + " of " + int(a.need) + " users per variant.";
     it.exp.status = "stopped"; note("experiment.stopped", id, { why: b.reason });
-    a.verdict = "keep_running"; a.label = D.verdicts.keep_running; a.why = "Stopped before it had enough users.";
+    a.verdict = "keep_running"; a.label = D.verdicts.keep_running; a.why = a.days ? "Stopped before it had enough users." : "Stopped before any users arrived.";
+    a.checks.forEach(function (c) { if (c.id === "peeking") { c.ok = false; c.text = "Stopped after " + a.days + " of " + it.e.planned_days + " planned days without enough users. A test that allows peeking gives p = " + a.series[a.series.length - 1].seq_p.toFixed(2) + "."; } });
+    D.alerts.forEach(function (x) { if (x.exp === id) x.status = "resolved"; });
     it.memo = { use: { verdict: "keep_running", headline: "Stopped early: not enough users to read", body: m }, held_back: false, problems: [] };
     it.decision = { id: id, status: "awaiting analyst", verdict: a.verdict, analysed_at: stampNow(), memo: it.memo.use };
   },
@@ -131,8 +134,12 @@ function act(kind, id, body, done) {
   if (S.busy) return Promise.resolve(false);
   S.busy = true;
   var job = D.live ? REMOTE[kind](id, body).then(load) : new Promise(function (ok) { LOCAL[kind](id, body || {}); ok(); });
-  return job.then(function () { if (done) toast(done, kind === "submit" ? "undo-submit" : null); return true; },
-    function (e) { if (e.code === 401) signOut(); toast(e.message); return false; })
+  return job.then(function () { delete S.notes[id + ":" + kind]; if (kind === "submit") S.undo = id; if (done) toast(done, kind === "submit" ? "undo-submit" : null); return true; },
+    function (e) {
+      if (e.code === 401) signOut();
+      toast(e.message);
+      return e.code === 409 ? load().then(function () { return false; }, function () { return false; }) : false; // someone else got there first: show what is true now
+    })
     .then(function (ok) { S.busy = false; render(); return ok; });
 }
 
@@ -144,8 +151,8 @@ function signSoon(id, body) {
   render();
 }
 function flushSign() {
-  var p = S.pending; if (!p) return;
-  if (S.busy) { p.t = setTimeout(flushSign, 200); return; } // another action is on its way: sign right after it
+  var p = S.pending; if (!p) return Promise.resolve();
+  if (S.busy) { p.t = setTimeout(flushSign, 200); return Promise.resolve(); } // another action is on its way: sign right after it
   clearTimeout(p.t); S.pending = null;
-  act("sign", p.id, p.body, "Signed and posted to " + D.service.channel).then(function (ok) { if (ok && D.live) setTimeout(function () { load().then(render); }, 7000); });
+  return act("sign", p.id, p.body, "Signed and posted to " + D.service.channel).then(function (ok) { if (ok && D.live) setTimeout(function () { load().then(render); }, 7000); });
 }

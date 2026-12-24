@@ -50,6 +50,6 @@ var ADMIN = {
   }
 };
 function viewAdmin() {
-  var tab = ADMIN[S.sub] ? S.sub : "rules";
+  var tab = own(ADMIN, S.sub) ? S.sub : "rules";
   return pageHead("Admin", "", '<nav class="seg" aria-label="Admin">' + TABS.map(function (t) { return '<a id="tab-' + t[0] + '" href="#admin/' + t[0] + '"' + (t[0] === tab ? ' aria-current="page"' : "") + ">" + t[1] + "</a>"; }).join("") + "</nav>") + ADMIN[tab]();
 }

@@ -55,6 +55,12 @@ class Jobs:
     def counts(self):
         return {r[0]: r[1] for r in self.s.x("SELECT status, COUNT(*) FROM jobs GROUP BY status")}
 
+    def kinds(self):
+        """Every job ever queued, counted by kind."""
+        rows = self.s.x("""SELECT kind, SUM(status='done') AS done, SUM(attempts>1) AS retried, SUM(status IN ('queued','retry','running')) AS waiting,
+                           SUM(status='dead') AS dead FROM jobs GROUP BY kind ORDER BY kind""").fetchall()
+        return [dict(r) for r in rows]
+
     def run_due(self, limit=100):
         """Run every job that is due now. Returns what happened, for logs and tests."""
         self.recover()
@@ -111,11 +117,14 @@ class Jobs:
             return {"id": job["id"], "status": status, "error": str(e)}
 
     def retry(self, job_id, actor="system"):
-        self.s.x("UPDATE jobs SET status='queued', run_after=?, attempts=0 WHERE id=? AND status='dead'", (self.s.clock(), job_id))
-        if self.audit:
+        """True if the job was there to retry; only then is it in the audit log."""
+        changed = self.s.x("UPDATE jobs SET status='queued', run_after=?, attempts=0 WHERE id=? AND status='dead'", (self.s.clock(), job_id)).rowcount == 1
+        if changed and self.audit:
             self.audit.record(actor, "job.retry", f"job:{job_id}")
+        return changed
 
     def drop(self, job_id, actor="system"):
-        self.s.x("UPDATE jobs SET status='dropped', finished_at=? WHERE id=? AND status IN ('dead','queued','retry')", (self.s.clock(), job_id))
-        if self.audit:
+        changed = self.s.x("UPDATE jobs SET status='dropped', finished_at=? WHERE id=? AND status IN ('dead','queued','retry')", (self.s.clock(), job_id)).rowcount == 1
+        if changed and self.audit:
             self.audit.record(actor, "job.drop", f"job:{job_id}")
+        return changed

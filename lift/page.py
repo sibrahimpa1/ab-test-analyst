@@ -63,19 +63,15 @@ def items(svc):
 
 
 def jobs(svc):
-    every, kinds, errors = svc.jobs.list(limit=500), {}, {}
+    errors = {}
     for l in logs.RECENT:
         if l.get("msg") == "job failed":
             errors.setdefault(l.get("job"), l.get("error"))
-    for j in every:
-        k = kinds.setdefault(j["kind"], {"kind": j["kind"], "done": 0, "retried": 0, "waiting": 0, "dead": 0})
-        k["done"] += j["status"] == "done"
-        k["retried"] += j["attempts"] > 1
-        k["waiting"] += j["status"] in ("queued", "retry", "running")
-        k["dead"] += j["status"] == "dead"
-    return {"counts": svc.jobs.counts(), "kinds": sorted(kinds.values(), key=lambda k: k["kind"]),
+    # what still failed is listed however old it is; what recovered, only while the log remembers it
+    bad = {j["id"]: j for j in svc.jobs.list("dead") + [j for j in svc.jobs.list(limit=500) if j["id"] in errors]}
+    return {"counts": svc.jobs.counts(), "kinds": svc.jobs.kinds(),
             "failures": [{"id": j["id"], "kind": j["kind"], "what": j["payload"].get("exp"), "status": j["status"], "attempts": j["attempts"], "at": fmt(j["created_at"]),
-                          "error": str(j.get("last_error") or errors.get(j["id"]) or "")[:300]} for j in every if j["status"] == "dead" or j["id"] in errors]}
+                          "error": str(j.get("last_error") or errors.get(j["id"]) or "")[:300]} for _, j in sorted(bad.items(), reverse=True)]}
 
 
 def payload(svc, user=None):
