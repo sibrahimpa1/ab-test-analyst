@@ -18,9 +18,11 @@ from __future__ import annotations
 import calendar
 import copy
 import logging
+import os
+import re
 import time
 
-from . import analysis as A, data as D, memo as M, stats as S
+from . import analysis as A, data as D, live, memo as M, stats as S
 from .platform.adapters import Mock
 from .platform.audit import Audit
 from .platform.auth import Forbidden, Roles
@@ -54,6 +56,45 @@ LIVE = [
 ]
 
 
+def _number(lo, hi):
+    def check(v):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+            raise ValueError(f"must be a number from {lo} to {hi}")
+        return v
+    return check
+
+
+def _hour(v):
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 23:
+        raise ValueError("must be a whole hour from 0 to 23")
+    return v
+
+
+def _channel(v):
+    if not isinstance(v, str) or not re.fullmatch(r"#[a-z0-9_-]{1,80}", v):
+        raise ValueError("must be a channel name such as #growth")
+    return v
+
+
+SETTING_CHECKS = {"sync_hour": _hour, "srm_p": _number(1e-6, 0.05), "guardrail_alpha": _number(0.001, 0.2), "guardrail_tau2": _number(1e-6, 1),
+                  "guardrail_tolerance": _number(0, 1), "channel": _channel}
+DECISIONS = [k for k in A.VERDICTS if k != "running"]
+
+
+def slack_text(s):
+    """Slack reads <...> as links and mentions, so a test named "<!channel>" would ping everyone."""
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _reason(text, words=1):
+    text = " ".join(str(text or "").split())
+    if len(text.split()) < words:
+        raise ValueError("give a reason" if words == 1 else "going against the analysis needs a reason of at least a sentence")
+    if len(text) > 1000:
+        raise ValueError("keep the reason under 1,000 characters")
+    return text
+
+
 def fmt(ts):
     t = time.gmtime(ts)
     return f"{time.strftime('%a', t)} {t.tm_mday} {time.strftime('%b', t)} {t.tm_hour:02d}:{t.tm_min:02d}"
@@ -61,6 +102,10 @@ def fmt(ts):
 
 def iso(ts):
     return time.strftime("%Y-%m-%d", time.gmtime(ts))
+
+
+def next_day(date):
+    return iso(calendar.timegm(time.strptime(date, "%Y-%m-%d")) + 86400)
 
 
 def short(date):
@@ -109,7 +154,7 @@ class Service:
         self.jobs.handler("export.sync")(lambda p, j: self._sync(p))
         self.jobs.handler("analysis.run")(lambda p, j: self._analyse(p))
         self.jobs.handler("memo.post")(lambda p, j: self._post(p))
-        self.jobs.handler("notify")(lambda p, j: self.adapters["Slack"].call("post", channel=p.get("channel") or self.s.setting("channel"), text=p["text"]))
+        self.jobs.handler("notify")(lambda p, j: self.adapters["Slack"].call("post", channel=p.get("channel") or self.s.setting("channel"), text=slack_text(p["text"])))
 
     def _require(self, user, perm):
         try:
@@ -125,20 +170,35 @@ class Service:
         self.jobs.enqueue("notify", {"text": text}, key=key)
 
     def _save(self, coll, rec, status):
-        self.s.put(coll, rec["id"], {k: v for k, v in rec.items() if not k.startswith("_")}, status=status)
+        self.s.put(coll, rec["id"], {k: v for k, v in rec.items() if not k.startswith("_")}, status=status, expect_version=rec.get("_version"))
 
     # ---------------------------------------------------------------- daily sync and live checks
     def sync_all(self, user=None):
         if user is not None:
             self._require(user, "sync.run")
-        day = iso(self.s.clock() - 86400)
+        yesterday = iso(self.s.clock() - 86400)
         out = []
-        for x in self.s.list("exp", status="running"):
-            out.append(self.jobs.enqueue("export.sync", {"exp": x["id"], "date": day}, key=f"sync:{x['id']}:{day}")["id"])
+        for x in self.s.list("exp", status="running", limit=None):
+            for day in self._missing_days(x, yesterday):
+                out.append(self.jobs.enqueue("export.sync", {"exp": x["id"], "date": day}, key=f"sync:{x['id']}:{day}")["id"])
         return out
 
+    def _missing_days(self, x, yesterday):
+        """Yesterday, plus any day since the last sync that a stopped service missed."""
+        seen = [c["date"] for c in self.checks(x["id"])]
+        if not seen:
+            return [yesterday]
+        day, out = max(next_day(max(seen)), x["window_start"]), []
+        while day < yesterday:
+            out.append(day)
+            day = next_day(day)
+        return out + [yesterday]
+
     def rows(self, eid):
-        return [r for r in self.s.list("row", limit=5000) if r["exp"] == eid]
+        return self.s.list("row", limit=None, prefix=f"{eid}:")
+
+    def checks(self, eid):
+        return sorted(self.s.list("check", limit=None, prefix=f"{eid}:"), key=lambda c: c["date"])
 
     def window(self, eid):
         x = self.s.get("exp", eid)
@@ -148,6 +208,12 @@ class Service:
         eid, day = p["exp"], p["date"]
         got = self.adapters["GrowthBook"].call("export", experiment=eid, date=day)
         rows = got if isinstance(got, list) else [r for r in self.source[eid] if r["date"] == day]
+        if not rows:  # exports land late: retry with backoff, then show up in the error queue
+            raise RuntimeError(f"no rows for {eid} on {day} yet")
+        with self.s.tx():  # rows, checks, alerts and their notices are saved together or not at all
+            return self._record(eid, day, rows)
+
+    def _record(self, eid, day, rows):
         for r in rows:
             self.s.put("row", f"{eid}:{day}:{r['variant']}", dict(r, exp=eid))
         e, x = self.experiments[eid], self.s.get("exp", eid)
@@ -205,45 +271,64 @@ class Service:
         return {"g_rel": rel, "g_p": pr["p"] if pr else 1.0, "g_seq_p": seq, "harmed": harmed, "naive_first": naive_first}
 
     # ---------------------------------------------------------------- actions on a running experiment
+    def _running(self, eid, states, why):
+        x = self.s.get("exp", eid)
+        if x is None:
+            raise KeyError(eid)
+        if x["_status"] not in states:
+            raise ValueError(why)
+        return x
+
+    # Each action calls the platform first, then saves the state, the audit entry and the follow-up
+    # job in one transaction, after checking that nobody else moved the experiment in the meantime.
     def pause(self, user, eid, reason):
         self._require(user, "experiment.pause")
-        x = self.s.get("exp", eid)
-        if x["_status"] != "running":
-            raise ValueError("only a running experiment can be paused")
+        only = (("running",), "only a running experiment can be paused")
+        self._running(eid, *only)
+        reason = _reason(reason)
         self.adapters["GrowthBook"].call("pause", experiment=eid)
-        self._save("exp", dict(x, paused_at=fmt(self.s.clock()), paused_by=user, pause_reason=reason), "paused")
-        self.audit.record(user, "experiment.paused", eid, {"why": reason}, self._role(user))
+        with self.s.tx():
+            x = self._running(eid, *only)
+            self._save("exp", dict(x, paused_at=fmt(self.s.clock()), paused_by=user, pause_reason=reason), "paused")
+            self.audit.record(user, "experiment.paused", eid, {"why": reason}, self._role(user))
 
     def restart(self, user, eid, fix):
         """After the cause is fixed: data before the restart is set aside and the planned duration starts again."""
         self._require(user, "experiment.restart")
-        x = self.s.get("exp", eid)
-        if x["_status"] != "paused":
-            raise ValueError("pause it first")
+        only = (("paused",), "pause it first")
+        self._running(eid, *only)
+        fix = _reason(fix)
         self.adapters["GrowthBook"].call("restart", experiment=eid)
-        today = iso(self.s.clock())
-        for a in self.s.list("alert", status="open"):
-            if a["exp"] == eid and a["kind"] == "srm":
-                self._save("alert", dict(a, resolved_at=fmt(self.s.clock()), resolution=fix), "resolved")
-        self._save("exp", dict(x, window_start=today, restarts=x["restarts"] + 1, restarted_at=fmt(self.s.clock()), fix=fix, set_aside=len({r["date"] for r in self.window(eid)})), "running")
-        self.audit.record(user, "experiment.restarted", eid, {"why": fix, "from": today}, self._role(user))
+        with self.s.tx():
+            x = self._running(eid, *only)
+            today = iso(self.s.clock())
+            for a in self.s.list("alert", status="open", limit=None):
+                if a["exp"] == eid and a["kind"] == "srm":
+                    self._save("alert", dict(a, resolved_at=fmt(self.s.clock()), resolution=fix), "resolved")
+            self._save("exp", dict(x, window_start=today, restarts=x["restarts"] + 1, restarted_at=fmt(self.s.clock()), fix=fix, set_aside=len({r["date"] for r in self.window(eid)})), "running")
+            self.audit.record(user, "experiment.restarted", eid, {"why": fix, "from": today}, self._role(user))
 
     def stop(self, user, eid, reason):
         self._require(user, "experiment.stop")
-        x = self.s.get("exp", eid)
-        if x["_status"] not in ("running", "paused"):
-            raise ValueError("already finished")
+        only = (("running", "paused"), "already finished")
+        self._running(eid, *only)
+        reason = _reason(reason)
         self.adapters["GrowthBook"].call("stop", experiment=eid)
-        self._save("exp", dict(x, stopped_at=fmt(self.s.clock()), stopped_by=user, stop_reason=reason), "stopped")
-        for a in self.s.list("alert", status="open"):
-            if a["exp"] == eid:
-                self._save("alert", dict(a, resolved_at=fmt(self.s.clock()), resolution=f"stopped by {USERS[user]['name']}"), "resolved")
-        self.audit.record(user, "experiment.stopped", eid, {"why": reason}, self._role(user))
-        self.jobs.enqueue("analysis.run", {"exp": eid, "reason": "stopped on a guardrail"}, key=f"analysis:{eid}:stop")
+        with self.s.tx():
+            x = self._running(eid, *only)
+            self._save("exp", dict(x, stopped_at=fmt(self.s.clock()), stopped_by=user, stop_reason=reason), "stopped")
+            for a in self.s.list("alert", status="open", limit=None):
+                if a["exp"] == eid:
+                    self._save("alert", dict(a, resolved_at=fmt(self.s.clock()), resolution=f"stopped by {USERS[user]['name']}"), "resolved")
+            self.audit.record(user, "experiment.stopped", eid, {"why": reason}, self._role(user))
+            self.jobs.enqueue("analysis.run", {"exp": eid, "reason": "stopped on a guardrail"}, key=f"analysis:{eid}:stop")
 
     # ---------------------------------------------------------------- analysis and decision
     def _analyse(self, p):
         eid = p["exp"]
+        done = self.s.get("decision", eid)
+        if done is not None:  # the job ran before and its worker died: never reset a decision already in review
+            return {"exp": eid, "verdict": done["verdict"]}
         e = dict(self.experiments[eid], status="stopped")
         win = self.window(eid)
         e["days"] = len({r["date"] for r in win})
@@ -255,45 +340,63 @@ class Service:
             a["why"] = ("Stopped early because the refund rate rose past the tolerance. The always-valid test allows stopping "
                         "as soon as it is sure, so nobody had to wait for the planned sample to keep losing money.")
         self.adapters["Claude"].call("memo", experiment=eid, verdict=a["verdict"])
-        memo = M.review(a, e)
-        self.s.put("decision", eid, {"id": eid, "name": e["name"], "verdict": a["verdict"], "label": a["label"], "why": a["why"],
-                                     "reason": p["reason"], "days": e["days"], "rel": a["primary"]["res"]["rel"], "ci": a["primary"]["res"]["rel_ci"],
-                                     "p": a["primary"]["res"]["p"], "checks": [{"name": c["name"], "ok": c["ok"], "text": c["text"]} for c in a["checks"]],
-                                     "memo": memo["use"], "held_back": memo["held_back"], "problems": memo["problems"],
-                                     "analysed_at": fmt(self.s.clock())}, status="awaiting analyst")
-        self.notify(f"{eid} {e['name']} is ready to read: {a['label']}. {a['why']}", f"ready:{eid}")
+        memo = M.review(a, e, self._draft(a, e))
+        rec = {"id": eid, "name": e["name"], "verdict": a["verdict"], "label": a["label"], "why": a["why"],
+               "reason": p["reason"], "days": e["days"], "rel": a["primary"]["res"]["rel"], "ci": a["primary"]["res"]["rel_ci"],
+               "p": a["primary"]["res"]["p"], "checks": [{"name": c["name"], "ok": c["ok"], "text": c["text"]} for c in a["checks"]],
+               "memo": memo["use"], "held_back": memo["held_back"], "problems": memo["problems"],
+               "analysed_at": fmt(self.s.clock())}
+        with self.s.tx():
+            self.s.put("decision", eid, rec, status="awaiting analyst")
+            self.notify(f"{eid} {e['name']} is ready to read: {a['label']}. {a['why']}", f"ready:{eid}")
         log.info("analysis done", extra={"ctx": {"exp": eid, "verdict": a["verdict"]}})
         return {"exp": eid, "verdict": a["verdict"]}
 
+    def _draft(self, a, e):
+        """Claude's memo in live mode. If the model is down the decision still goes out, with the code-written memo."""
+        if os.environ.get("LIFT_LIVE") != "1":
+            return None
+        try:
+            return live.write_memo(a, e)
+        except Exception as err:  # noqa: BLE001
+            log.warning("no draft", extra={"ctx": {"exp": e["id"], "error": f"{type(err).__name__}: {err}"[:300]}})
+            return None
+
     def submit(self, user, eid):
         self._require(user, "decision.submit")
-        d = self.s.get("decision", eid)
-        if d is None or d["_status"] != "awaiting analyst":
-            raise ValueError("nothing to submit")
-        self._save("decision", dict(d, submitted_by=user, submitted_at=fmt(self.s.clock())), "awaiting sign-off")
-        self.audit.record(user, "decision.submitted", eid, {"verdict": d["verdict"]}, self._role(user))
+        with self.s.tx():
+            d = self.s.get("decision", eid)
+            if d is None or d["_status"] != "awaiting analyst":
+                raise ValueError("nothing to submit")
+            self._save("decision", dict(d, submitted_by=user, submitted_at=fmt(self.s.clock())), "awaiting sign-off")
+            self.audit.record(user, "decision.submitted", eid, {"verdict": d["verdict"]}, self._role(user))
 
     def sign(self, user, eid, decision=None, reason=""):
         self._require(user, "decision.sign")
-        d = self.s.get("decision", eid)
-        if d is None or d["_status"] != "awaiting sign-off":
-            raise ValueError("the analyst hasn't submitted this yet")
-        decision = decision or d["verdict"]
-        if decision != d["verdict"] and len(reason.split()) < 5:
-            raise ValueError("going against the analysis needs a reason of at least a sentence")
-        if d["verdict"] == "invalid" and decision == "ship":
-            raise ValueError("an invalid test can't be shipped on its result")
-        self._save("decision", dict(d, decision=decision, signed_by=user, signed_at=fmt(self.s.clock()), override=decision != d["verdict"], override_reason=reason), "signed")
-        self.audit.record(user, "decision.signed", eid, {"decision": decision, "override": decision != d["verdict"]}, self._role(user))
-        self.jobs.enqueue("memo.post", {"exp": eid}, key=f"memo:{eid}:{decision}")
+        with self.s.tx():
+            d = self.s.get("decision", eid)
+            if d is None or d["_status"] != "awaiting sign-off":
+                raise ValueError("the analyst hasn't submitted this yet")
+            decision = decision or d["verdict"]
+            if decision not in DECISIONS:
+                raise ValueError("unknown decision; use one of " + ", ".join(DECISIONS))
+            if decision != d["verdict"]:
+                reason = _reason(reason, words=5)
+            if d["verdict"] == "invalid" and decision == "ship":
+                raise ValueError("an invalid test can't be shipped on its result")
+            self._save("decision", dict(d, decision=decision, signed_by=user, signed_at=fmt(self.s.clock()), override=decision != d["verdict"], override_reason=reason), "signed")
+            self.audit.record(user, "decision.signed", eid, {"decision": decision, "override": decision != d["verdict"]}, self._role(user))
+            self.jobs.enqueue("memo.post", {"exp": eid}, key=f"memo:{eid}:{decision}")
 
     def _post(self, p):
         d = self.s.get("decision", p["exp"])
+        if d["_status"] == "posted":
+            return {"exp": p["exp"]}
         m = d["memo"]
         text = f"*{A.VERDICTS[d['decision']]}* · {d['name']}\n{m['body']}"
         if d["override"]:
             text += f"\n_Decision differs from the analysis ({d['label']}). {USERS[d['signed_by']]['name']}: {d['override_reason']}_"
-        self.adapters["Slack"].call("post", channel=self.s.setting("channel"), text=text, client_msg_id=f"memo-{p['exp']}-{d['decision']}")
+        self.adapters["Slack"].call("post", channel=self.s.setting("channel"), text=slack_text(text), client_msg_id=f"memo-{p['exp']}-{d['decision']}")
         self._save("decision", dict(d, posted_at=fmt(self.s.clock())), "posted")
         return {"exp": p["exp"]}
 
@@ -306,6 +409,7 @@ class Service:
         self._require(user, "settings.edit")
         if k not in DEFAULT_SETTINGS:
             raise KeyError(k)
+        v = SETTING_CHECKS[k](v)
         old = self.s.setting(k)
         self.s.set_setting(k, v)
         self.audit.record(user, "setting.changed", f"setting:{k}", {"from": old, "to": v}, self._role(user))

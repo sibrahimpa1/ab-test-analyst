@@ -1,7 +1,7 @@
-"""The service API (FastAPI). X-User stands in for your SSO.
+"""The service API (FastAPI). Every route except /api/health and /api/ready needs a caller:
+a bearer token (LIFT_TOKENS), or X-User when LIFT_TRUST_HEADER=1 behind an SSO proxy.
 
-    pip install "fastapi<0.130" "uvicorn<0.40"
-    LIFT_SERVICE=1 LIFT_DB=var/service.db uvicorn lift.api:app --port 8000
+    LIFT_SERVICE=1 LIFT_TOKENS="ana=<sha256>" uvicorn lift.api:app --port 8000
 
     GET  /api/experiments                        every running and finished experiment with its state
     GET  /api/experiments/{id}/checks            the daily checks: split, users against the plan, guardrail
@@ -11,134 +11,263 @@
     GET  /api/decisions, /api/alerts
     POST /api/decisions/{id}/submit              analyst
     POST /api/decisions/{id}/sign {decision, reason}   Head of Growth; an override needs a reason
-    POST /api/sync                               pull yesterday's rows now (it also runs every morning)
-    GET  /api/jobs, /api/errors, /api/audit, /api/logs, /api/health
-    POST /api/errors/{job}/retry|drop, PUT /api/settings/{key}, POST /api/worker/run
+    POST /api/sync, /api/worker/run              analyst or admin; both also run on their own
+    GET  /api/jobs, /api/errors, /api/audit, /api/logs, /api/integrations
+    POST /api/errors/{job}/retry|drop, PUT /api/settings/{key}
 """
 from __future__ import annotations
 
+import contextlib
+import logging
 import os
+import threading
+import time
+from typing import Any, Optional
 
 try:
-    from fastapi import Body, FastAPI, Header, HTTPException
+    from fastapi import Depends, FastAPI, HTTPException, Request
+    from fastapi.responses import JSONResponse
+    from pydantic import BaseModel, ConfigDict, Field
 except ImportError:  # pragma: no cover
     FastAPI = None
+    BaseModel = object
 
 from .platform.auth import Forbidden
+from .platform.identity import TrustedHeader, Tokens, Unauthenticated
+from .platform.store import Conflict
 from .service import Service
 
+log = logging.getLogger("lift.api")
+MAX_BODY = 64 * 1024
+HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+    "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
+}
 
-def make_app(svc):
+if FastAPI:
+    class Body(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+    class Act(Body):
+        reason: str = Field("", max_length=1000)
+        fix: str = Field("", max_length=1000)
+
+    class Sign(Body):
+        decision: Optional[str] = Field(None, max_length=40)
+        reason: str = Field("", max_length=1000)
+
+    class Setting(Body):
+        value: Any
+
+
+class Limits:
+    """Refuses a body over the limit, counted as it arrives (Content-Length can lie), and adds the security headers."""
+
+    def __init__(self, app, max_body=MAX_BODY):
+        self.app, self.max_body = app, max_body
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        async def out(message):
+            if message["type"] == "http.response.start":
+                have = {k.lower() for k, _ in message["headers"]}
+                message["headers"] = list(message["headers"]) + [(k.lower().encode(), v.encode()) for k, v in HEADERS.items() if k.lower().encode() not in have]
+            await send(message)
+
+        body, more = b"", scope["method"] not in ("GET", "HEAD")
+        while more:
+            m = await receive()
+            if m["type"] == "http.disconnect":
+                return
+            body += m.get("body", b"")
+            more = m.get("more_body", False)
+            if len(body) > self.max_body:
+                return await JSONResponse({"detail": "Request too large."}, 413)(scope, receive, out)
+        sent = False
+
+        async def replay():
+            nonlocal sent
+            if sent:
+                return await receive()
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        await self.app(scope, replay, out)
+
+
+class Worker(threading.Thread):
+    """Runs due jobs, and each morning after sync_hour queues the sync. Stops between jobs on shutdown."""
+
+    def __init__(self, svc, every=5.0):
+        super().__init__(daemon=True, name="lift-worker")
+        self.svc, self.every, self.stopping, self.beat = svc, every, threading.Event(), 0.0
+
+    def tick(self):
+        if time.gmtime(self.svc.s.clock()).tm_hour >= self.svc.s.setting("sync_hour"):
+            self.svc.sync_all()  # keyed by experiment and day, so asking again queues nothing twice
+        while not self.stopping.is_set() and self.svc.jobs.run_due(limit=1):
+            pass
+        self.beat = time.time()
+
+    def run(self):
+        while not self.stopping.is_set():
+            try:
+                self.tick()
+            except Exception:  # noqa: BLE001 - the worker outlives any one failure
+                log.exception("worker tick failed")
+            self.stopping.wait(self.every)
+
+
+def make_app(svc, auth, worker=None):
     from .platform.logs import RECENT
 
-    app = FastAPI(title="Lift", version="2.0")
+    @contextlib.asynccontextmanager
+    async def life(_):
+        if worker:
+            worker.start()
+        yield
+        if worker:
+            worker.stopping.set()
+            worker.join(timeout=30)
 
-    def guard(fn, *a):
-        try:
-            return fn(*a)
-        except Forbidden as e:
-            raise HTTPException(403, str(e))
-        except (KeyError, TypeError):
-            raise HTTPException(404, "Not found.")
-        except ValueError as e:
-            raise HTTPException(409, str(e))
+    app = FastAPI(title="Lift", version="3.0", lifespan=life, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(Limits)
 
-    def read(who):
-        guard(svc.roles.require, who, "read")
+    def caller(request: Request) -> str:
+        return auth.user(request.headers)
+
+    def fail(code):
+        return lambda _, e: JSONResponse({"detail": str(e.args[0]) if e.args else "Not found."}, code)
+
+    app.add_exception_handler(Unauthenticated, fail(401))
+    app.add_exception_handler(Forbidden, fail(403))
+    app.add_exception_handler(ValueError, fail(409))
+    app.add_exception_handler(KeyError, lambda _, e: JSONResponse({"detail": "Not found."}, 404))
+    app.add_exception_handler(Conflict, lambda _, e: JSONResponse({"detail": "Someone else changed this first. Reload and try again."}, 409))
+
+    def upstream(_, e):
+        log.error("upstream failed", extra={"ctx": {"error": f"{type(e).__name__}: {e}"}})
+        return JSONResponse({"detail": "The experimentation platform didn't answer. Nothing was changed."}, 502)
+
+    app.add_exception_handler(ConnectionError, upstream)
+    app.add_exception_handler(TimeoutError, upstream)
+
+    def may(perm):
+        def check(user: str = Depends(caller)) -> str:
+            svc.roles.require(user, perm)
+            return user
+        return Depends(check)
 
     @app.get("/api/experiments")
-    def experiments(x_user: str = Header(...)):
-        read(x_user)
-        return svc.s.list("exp")
+    def experiments(user: str = may("read")):
+        return svc.s.list("exp", limit=None)
 
     @app.get("/api/experiments/{eid}/checks")
-    def checks(eid: str, x_user: str = Header(...)):
-        read(x_user)
-        return [c for c in svc.s.list("check", limit=2000) if c["exp"] == eid]
+    def checks(eid: str, user: str = may("read")):
+        return svc.checks(eid)
 
     @app.post("/api/experiments/{eid}/{what}")
-    def act(eid: str, what: str, body: dict = Body(default={}), x_user: str = Header(...)):
+    def act(eid: str, what: str, body: Act = Act(), user: str = may("read")):
         if what not in ("pause", "restart", "stop"):
             raise HTTPException(404, "Use pause, restart or stop.")
-        if svc.s.get("exp", eid) is None:
-            raise HTTPException(404, "Not found.")
-        guard(getattr(svc, what), x_user, eid, body.get("reason") or body.get("fix") or "")
+        getattr(svc, what)(user, eid, body.reason or body.fix)
         return svc.s.get("exp", eid)
 
     @app.get("/api/decisions")
-    def decisions(x_user: str = Header(...)):
-        read(x_user)
-        return svc.s.list("decision")
+    def decisions(user: str = may("read")):
+        return svc.s.list("decision", limit=None)
 
     @app.post("/api/decisions/{eid}/submit")
-    def submit(eid: str, x_user: str = Header(...)):
-        guard(svc.submit, x_user, eid)
+    def submit(eid: str, user: str = Depends(caller)):
+        svc.submit(user, eid)
         return svc.s.get("decision", eid)
 
     @app.post("/api/decisions/{eid}/sign")
-    def sign(eid: str, body: dict = Body(default={}), x_user: str = Header(...)):
-        guard(svc.sign, x_user, eid, body.get("decision"), body.get("reason", ""))
+    def sign(eid: str, body: Sign = Sign(), user: str = Depends(caller)):
+        svc.sign(user, eid, body.decision, body.reason)
         return svc.s.get("decision", eid)
 
     @app.get("/api/alerts")
-    def alerts(x_user: str = Header(...)):
-        read(x_user)
-        return svc.s.list("alert")
+    def alerts(user: str = may("read")):
+        return svc.s.list("alert", limit=None)
 
     @app.post("/api/sync", status_code=202)
-    def sync(x_user: str = Header(...)):
-        return {"jobs": guard(svc.sync_all, x_user)}
+    def sync(user: str = Depends(caller)):
+        return {"jobs": svc.sync_all(user)}
 
     @app.post("/api/worker/run")
-    def worker(x_user: str = Header(...)):
-        read(x_user)
+    def run_worker(user: str = may("sync.run")):
         return svc.jobs.run_due()
 
     @app.get("/api/jobs")
-    def jobs(x_user: str = Header(...)):
-        read(x_user)
+    def jobs(user: str = may("read")):
         return svc.jobs.list(limit=200)
 
     @app.get("/api/errors")
-    def errors(x_user: str = Header(...)):
-        read(x_user)
+    def errors(user: str = may("read")):
         return svc.jobs.list("dead")
 
     @app.post("/api/errors/{job_id}/{what}")
-    def error_action(job_id: int, what: str, x_user: str = Header(...)):
+    def error_action(job_id: int, what: str, user: str = Depends(caller)):
         if what not in ("retry", "drop"):
             raise HTTPException(404, "Use retry or drop.")
-        guard(svc.error_action, x_user, job_id, what)
+        svc.error_action(user, job_id, what)
         return svc.jobs.get(job_id)
 
     @app.put("/api/settings/{k}")
-    def setting(k: str, body: dict = Body(...), x_user: str = Header(...)):
-        guard(svc.update_setting, x_user, k, body.get("value"))
+    def setting(k: str, body: Setting, user: str = Depends(caller)):
+        svc.update_setting(user, k, body.value)
         return {"key": k, "value": svc.s.setting(k)}
 
     @app.get("/api/audit")
-    def audit(x_user: str = Header(...)):
-        read(x_user)
+    def audit(user: str = may("read")):
         return {"entries": svc.audit.entries(limit=200), "verify": svc.audit.verify()}
 
     @app.get("/api/logs")
-    def logs(x_user: str = Header(...)):
-        read(x_user)
+    def logs(user: str = may("read")):
         return list(RECENT)
+
+    @app.get("/api/integrations")
+    def integrations(user: str = may("read")):
+        return svc.integrations()
 
     @app.get("/api/health")
     def health():
-        return {"ok": True, "jobs": svc.jobs.counts(), "audit": svc.audit.verify(), "integrations": svc.integrations()}
+        """The process answers. Says nothing about the data: anyone can call this."""
+        return {"ok": True}
+
+    @app.get("/api/ready")
+    def ready():
+        """The database answers and the worker has run lately."""
+        ok = worker is None or time.time() - worker.beat < 60 + worker.every
+        try:
+            svc.s.x("SELECT 1").fetchone()
+        except Exception:  # noqa: BLE001
+            ok = False
+        return JSONResponse({"ok": ok}, 200 if ok else 503)
 
     return app
 
 
+def auth_from_env(env=os.environ):
+    if env.get("LIFT_TOKENS"):
+        return Tokens.parse(env["LIFT_TOKENS"])
+    if env.get("LIFT_TRUST_HEADER") == "1":
+        return TrustedHeader()
+    raise SystemExit("Set LIFT_TOKENS (python -m lift token <user>), or LIFT_TRUST_HEADER=1 behind a proxy that sets X-User.")
+
+
 def _service():
+    import sys
+
     from .platform.logs import setup
     from .platform.store import Store
-    setup()
-    os.makedirs("var", exist_ok=True)
-    return make_app(Service(store=Store(os.environ.get("LIFT_DB", "var/service.db"))))
+    auth = auth_from_env()
+    setup(stream=sys.stdout)
+    svc = Service(store=Store(os.environ.get("LIFT_DB", "var/service.db")))
+    return make_app(svc, auth, Worker(svc))
 
 
 app = _service() if FastAPI and os.environ.get("LIFT_SERVICE") == "1" else None

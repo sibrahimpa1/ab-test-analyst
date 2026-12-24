@@ -1,8 +1,16 @@
+# Local demo: reachable from this machine only, and X-User picks the person.
+# For anything shared, drop LIFT_TRUST_HEADER and set LIFT_TOKENS (see .env.example).
 services:
   lift:
     build: .
-    ports: ["8011:8000"]
-    env_file: [.env]
+    ports: ["127.0.0.1:8011:8000"]
     environment:
+      LIFT_TRUST_HEADER: "1"
       LIFT_DB: /app/var/service.db
-    volumes: ["./var:/app/var"]
+    volumes: ["data:/app/var"]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  data:

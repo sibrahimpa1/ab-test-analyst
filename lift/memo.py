@@ -18,47 +18,53 @@ MUST = {  # verdict -> words the memo must use, and why
 }
 
 
-def allowed(a):
-    nums = set()
-    def add(x, *scales):
-        for s in scales or (1,):
-            v = x * s
-            for d in (0, 1, 2, 3):
-                nums.add(round(v, d))
-                nums.add(round(abs(v), d))
+def allowed(a, e):
+    """Every value a memo may state, signed and unrounded. P-values are kept apart: a memo that
+    turns p = 0.069 into p = 0.04 is wrong even though 0.04 looks like some other number here."""
+    nums, ps = [], [a["checks"][0]["detail"]["p"]]
     for c in a["comparisons"]:
         r = c["res"]
-        add(r["rel"], 100)
-        for x in r.get("rel_ci", []):
-            add(x, 100)
-        add(r["control"], 1, 100)
-        add(r["treatment"], 1, 100)
-        add(r["p"])
-        add(c["p_adj"])
+        nums += [r["rel"] * 100] + [x * 100 for x in r.get("rel_ci", [])]
+        nums += [x * (100 if c["metric"] == "Conversion rate" else 1) for x in (r["control"], r["treatment"])]
+        ps += [r["p"], c["p_adj"]]
     for g in a["guardrails"]:
-        add(g["rel"], 100)
-        add(g["control"], 100)
-        add(g["treatment"], 100)
+        nums += [g["rel"] * 100, g["control"] * 100, g["treatment"] * 100] + [x * 100 for x in g["rel_ci"]]
     if a["novelty"]:
-        add(a["novelty"]["early"], 100)
-        add(a["novelty"]["late"], 100)
+        nums += [a["novelty"]["early"] * 100, a["novelty"]["late"] * 100] + [x * 100 for x in a["novelty"]["late_ci"]]
     if a["series"]:
-        add(a["series"][-1]["seq_p"])
-    for x in (a["have"], a["need"], a["days"]):
-        nums.add(x)
-    return nums
+        ps.append(a["series"][-1]["seq_p"])
+    nums += [a["have"], a["need"], a["days"], e["planned_days"], e["mde"] * 100, a["checks"][1]["detail"]["power"] * 100, len(a["comparisons"])]
+    nums += [a["totals"][v]["users"] for v in e["variants"]] + [100 * w / sum(e["weights"]) for w in e["weights"]]
+    return nums, ps
+
+
+def _says(token, value):
+    """Does the written number state this value at the precision it was written with?"""
+    n, digits = float(token.replace(",", "")), len(token.partition(".")[2])
+    v = value if token[0] in "+-" else abs(value)
+    return abs(n - v) <= 0.5 * 10 ** -digits + 1e-9
+
+
+P_VALUE = re.compile(r"\bp\s*(=|<|>|≈)\s*(\d*\.?\d+)", re.I)
 
 
 def check(memo, a, e):
     problems = []
     if memo["verdict"] != a["verdict"]:
         problems.append(f"Says “{VERDICTS.get(memo['verdict'], memo['verdict'])}”, but the analysis says “{a['label']}”: {a['why']}")
-    ok = allowed(a) | {e["planned_days"], 50, 1, 2, 3, 0.001, 0.05}
-    text = memo["headline"] + " " + memo["body"]
-    for m in NUM.finditer(text):
-        n = float(m.group(0).replace(",", "").replace("+", ""))
-        if not any(abs(abs(n) - x) < 0.051 for x in ok):
-            problems.append(f"{m.group(0)} isn't in the analysis.")
+    nums, ps = allowed(a, e)
+    text = (memo["headline"] + " " + memo["body"]).replace("\u2212", "-")
+    for m in P_VALUE.finditer(text):
+        op, n = m.group(1), float(m.group(2))
+        if not any(p < n if op == "<" else p > n if op == ">" else _says(m.group(2), p) for p in ps):
+            problems.append(f"p {op} {m.group(2)} isn't in the analysis.")
+    names = sorted([e["name"], e["id"], *e["variants"]], key=len, reverse=True)
+    rest = P_VALUE.sub(" ", text)
+    for x in names:  # a number in a name ("Hero 2") is not a claim
+        rest = rest.replace(x, " ")
+    for m in NUM.finditer(rest):
+        if not any(_says(m.group(0), x) for x in nums):
+            problems.append(f"{m.group(0)}{'%' if rest[m.end():m.end() + 1] == '%' else ''} isn't in the analysis.")
     if a["verdict"] in MUST and not re.search(MUST[a["verdict"]][0], text, re.I):
         problems.append(f"Doesn't {MUST[a['verdict']][1]}.")
     if any(not c["ok"] and c["id"] == "guardrail" for c in a["checks"]) and not re.search(r"refund", text, re.I):
@@ -70,19 +76,23 @@ def check(memo, a, e):
     return problems
 
 
+def _p(p):
+    return "p < 0.001" if p < 0.001 else f"p = {p:.3f}"
+
+
 def fallback(a, e):
     """A plain memo written by code from the analysis: always correct, never pretty."""
     p = a["best"]
     r = p["res"]
     fails = [c["text"] for c in a["checks"] if not c["ok"]]
     body = (f"{e['name']}. {a['why']} {p['variant']} vs control on conversion: {r['rel'] * 100:+.1f}% "
-            f"(interval {r['rel_ci'][0] * 100:+.1f}% to {r['rel_ci'][1] * 100:+.1f}%, p = {r['p']:.3f}, after adjustment {p['p_adj']:.3f}). ")
+            f"(interval {r['rel_ci'][0] * 100:+.1f}% to {r['rel_ci'][1] * 100:+.1f}%, {_p(r['p'])}, adjusted {_p(p['p_adj'])}). ")
     if fails:
         body += "What decided it: " + " ".join(fails)
     return {"verdict": a["verdict"], "headline": a["label"] + ": " + e["name"], "body": body.strip(), "written_by": "code"}
 
 
-def review(a, e):
-    draft = RECORDED.get(e["id"])
+def review(a, e, draft=None):
+    draft = draft or RECORDED.get(e["id"])
     problems = check(draft, a, e) if draft else ["No draft."]
     return {"draft": draft, "problems": problems, "use": draft if not problems else fallback(a, e), "held_back": bool(problems)}

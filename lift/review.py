@@ -2,6 +2,7 @@
 and only then is the memo posted to the team channel (once, even if posting is retried)."""
 from . import analysis as A, memo as M
 from .data import EXPERIMENTS, PEOPLE
+from .service import slack_text
 
 
 class ReviewError(Exception):
@@ -66,7 +67,7 @@ class Board:
         text = f"*{A.VERDICTS[d['decision']]}* · {it['e']['name']}\n{m['body']}"
         if d["override"]:
             text += f"\n_Decision differs from the analysis ({it['a']['label']}). {PEOPLE[d['by']]['name']}: {d['reason']}_"
-        n = self.slack.post("#growth-experiments", text, key=f"{eid}-{d['decision']}")
+        n = self.slack.post("#growth-experiments", slack_text(text), key=f"{eid}-{d['decision']}")
         it["state"] = "published"
         self.log.append({"who": user, "what": f"posted {eid} to #growth-experiments"})
         return n

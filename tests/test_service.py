@@ -111,8 +111,9 @@ def test_api():
     from fastapi.testclient import TestClient
 
     from lift.api import make_app
+    from lift.platform.identity import TrustedHeader
     svc, clock = make()
-    c = TestClient(make_app(svc))
+    c = TestClient(make_app(svc, TrustedHeader()))
     assert c.get("/api/experiments", headers={"X-User": "nobody"}).status_code == 403
     assert {x["id"] for x in c.get("/api/experiments", headers={"X-User": "mei"}).json()} == {"E-107", "E-108", "E-109"}
     assert c.post("/api/sync", headers={"X-User": "ana"}).status_code == 202
@@ -123,4 +124,6 @@ def test_api():
     assert c.post("/api/experiments/E-108/stop", json={"reason": "x"}, headers={"X-User": "ana"}).status_code == 403
     assert c.post("/api/experiments/E-999/stop", json={}, headers={"X-User": "jonah"}).status_code == 404
     assert c.post("/api/decisions/E-107/submit", headers={"X-User": "ana"}).status_code == 409
-    assert c.get("/api/health").json()["audit"]["ok"]
+    assert c.get("/api/health").json() == {"ok": True}  # open to anyone, so it says nothing about the data
+    assert c.get("/api/audit").status_code == 401
+    assert c.get("/api/audit", headers={"X-User": "mei"}).json()["verify"]["ok"]

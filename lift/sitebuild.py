@@ -1,6 +1,8 @@
 """Builds site/index.html. Every statistic, check, verdict and memo check in the page comes
 from the same Python the tests run; web/planner.js computes only the planner, and
 tests/test_parity.py keeps it identical to lift/stats.py."""
+import base64
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -78,6 +80,10 @@ def build(out=ROOT / "site" / "index.html"):
     for key, val in (("/*CSS*/", (WEB / "style.css").read_text()), ("/*DATA*/", "window.LIFT = " + data + ";"),
                      ("/*PLANNER*/", (WEB / "planner.js").read_text()), ("/*APP*/", (WEB / "app.js").read_text())):
         html = html.replace(key, val)
+    scripts = [base64.b64encode(hashlib.sha256(m.encode()).digest()).decode() for m in re.findall(r"<script>(.*?)</script>", html, re.S)]
+    csp = ("default-src 'none'; script-src " + " ".join(f"'sha256-{h}'" for h in scripts) +
+           "; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'")
+    html = html.replace("<!--CSP-->", f'<meta http-equiv="Content-Security-Policy" content="{csp}">')
     assert not re.search(r"<script[^>]+src=|<link[^>]+href=\"http", html), "the demo page must be self-contained"
     Path(out).parent.mkdir(exist_ok=True)
     Path(out).write_text(html)

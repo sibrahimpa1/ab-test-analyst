@@ -1,5 +1,6 @@
 """Background jobs. Enqueue with an idempotency key and the same work is never queued twice.
-A worker runs due jobs; a failure is retried with exponential backoff until max_attempts, then it
+A worker claims a due job with a lease; if the worker dies mid-job the lease runs out and another
+worker picks it up, so handlers run at least once and must be idempotent. A failure is retried with exponential backoff until max_attempts, then it
 is parked as dead for a person to retry or drop from the admin view. Errors that can't succeed
 on retry (bad input, permission) raise Permanent and go straight to dead."""
 import json
@@ -14,8 +15,9 @@ class Permanent(Exception):
 
 
 class Jobs:
-    def __init__(self, store, audit=None, base_delay=30.0):
+    def __init__(self, store, audit=None, base_delay=30.0, lease=300.0, max_delay=6 * 3600.0):
         self.s, self.audit, self.base_delay, self.handlers = store, audit, base_delay, {}
+        self.lease, self.max_delay = lease, max_delay
 
     def handler(self, kind):
         def wrap(fn):
@@ -25,7 +27,7 @@ class Jobs:
 
     def enqueue(self, kind, payload, key=None, max_attempts=4, delay=0.0):
         now = self.s.clock()
-        with self.s.lock:
+        with self.s.tx():
             if key:
                 row = self.s.x("SELECT id, status FROM jobs WHERE idempotency_key=?", (key,)).fetchone()
                 if row:
@@ -55,18 +57,35 @@ class Jobs:
 
     def run_due(self, limit=100):
         """Run every job that is due now. Returns what happened, for logs and tests."""
+        self.recover()
         done = []
         for _ in range(limit):
             now = self.s.clock()
-            with self.s.lock:
+            with self.s.tx():
                 r = self.s.x("SELECT * FROM jobs WHERE status IN ('queued','retry') AND run_after<=? ORDER BY run_after, id LIMIT 1", (now,)).fetchone()
                 if not r:
                     break
-                self.s.x("UPDATE jobs SET status='running', attempts=attempts+1 WHERE id=?", (r["id"],))
+                self.s.x("UPDATE jobs SET status='running', attempts=attempts+1, lease_until=? WHERE id=?", (now + self.lease, r["id"]))
             job = self._row(r)
             job["attempts"] += 1
             done.append(self._run(job))
         return done
+
+    def recover(self):
+        """Put jobs whose worker died back in the queue. The attempt they lost still counts."""
+        now = self.s.clock()
+        with self.s.tx():
+            rows = self.s.x("SELECT id, attempts, max_attempts FROM jobs WHERE status='running' AND (lease_until IS NULL OR lease_until<?)", (now,)).fetchall()
+            for r in rows:  # a job that keeps killing its worker is parked, not retried for ever
+                self.s.x("UPDATE jobs SET status=?, last_error='WorkerLost: the worker stopped before finishing', run_after=? WHERE id=?",
+                         ("dead" if r["attempts"] >= r["max_attempts"] else "retry", now, r["id"]))
+        for r in rows:
+            log.warning("worker lost", extra={"ctx": {"job": r["id"], "attempt": r["attempts"]}})
+        return [r["id"] for r in rows]
+
+    def _finish(self, job, sql, args):
+        """Write the outcome only while this attempt still owns the job."""
+        return self.s.x(f"UPDATE jobs SET {sql} WHERE id=? AND status='running' AND attempts=?", (*args, job["id"], job["attempts"])).rowcount == 1
 
     def _run(self, job):
         fn = self.handlers.get(job["kind"])
@@ -74,16 +93,16 @@ class Jobs:
             if fn is None:
                 raise Permanent(f"no handler for {job['kind']}")
             result = fn(job["payload"], job)
-            self.s.x("UPDATE jobs SET status='done', result=?, last_error=NULL, finished_at=? WHERE id=?",
-                     (json.dumps(result), self.s.clock(), job["id"]))
+            if not self._finish(job, "status='done', result=?, last_error=NULL, finished_at=?", (json.dumps(result), self.s.clock())):
+                return {"id": job["id"], "status": "superseded"}
             log.info("job done", extra={"ctx": {"job": job["id"], "kind": job["kind"], "attempt": job["attempts"]}})
             return {"id": job["id"], "status": "done"}
         except Exception as e:  # noqa: BLE001 - every failure is recorded on the job
             permanent = isinstance(e, Permanent) or job["attempts"] >= job["max_attempts"]
             status = "dead" if permanent else "retry"
-            delay = self.base_delay * (2 ** (job["attempts"] - 1))
-            self.s.x("UPDATE jobs SET status=?, last_error=?, run_after=? WHERE id=?",
-                     (status, f"{type(e).__name__}: {e}", self.s.clock() + delay, job["id"]))
+            delay = min(self.max_delay, self.base_delay * (2 ** (job["attempts"] - 1)))
+            if not self._finish(job, "status=?, last_error=?, run_after=?", (status, f"{type(e).__name__}: {e}"[:500], self.s.clock() + delay)):
+                return {"id": job["id"], "status": "superseded", "error": str(e)}
             log.warning("job failed", extra={"ctx": {"job": job["id"], "kind": job["kind"], "attempt": job["attempts"], "status": status, "error": str(e)}})
             if status == "dead" and self.audit:
                 self.audit.record("system", "job.dead", f"job:{job['id']}", {"kind": job["kind"], "error": str(e)})

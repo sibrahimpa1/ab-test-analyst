@@ -8,7 +8,7 @@
   var ST = {}; D.items.forEach(function (it) { ST[it.e.id] = { state: "draft", decision: null }; });
   var posts = [];
   var $ = function (s) { return document.querySelector(s); };
-  var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+  var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); };
   var pct = function (x, d) { return (x * 100 >= 0 ? "+" : "") + (x * 100).toFixed(d == null ? 1 : d) + "%"; };
   var fmt = function (n) { return Math.round(n).toLocaleString("en-US"); };
   var pv = function (p) { return p < 0.001 ? "< 0.001" : p.toFixed(3); };
@@ -191,7 +191,7 @@
   }
 
   /* ------------------------------------------------------------ the service: monitoring and admin */
-  function lineChart(o) {
+  function dayChart(o) {
     // o: {w, h, n, series:[{vals, cls, label}], y:[lo,hi], log, thresh:{v,label}, marks:[{x,label}], fmtY}
     var W = o.w, H = o.h, L = 46, R = 12, T = 12, B = 26, n = o.n;
     var X = function (i) { return L + (W - L - R) * (n > 1 ? i / (n - 1) : 0); };
@@ -228,14 +228,14 @@
     var e8 = X["E-108"], c8 = e8.checks;
     var restartAt = c8.findIndex(function (c, i) { return i > 0 && c.day < c8[i - 1].day; });
     h += '<div class="desk"><div class="figure"><div class="fh"><span class="kick">Cart · ' + e8.id + '</span><h2>' + esc(e8.name) + '</h2></div>' +
-      lineChart({ w: 520, h: 210, n: c8.length, log: true, y: [1e-8, 1], ticks: [1, 1e-2, 1e-4, 1e-6, 1e-8], fmtY: function (t) { return t === 1 ? "1" : "1e" + Math.round(Math.log10(t)); },
+      dayChart({ w: 520, h: 210, n: c8.length, log: true, y: [1e-8, 1], ticks: [1, 1e-2, 1e-4, 1e-6, 1e-8], fmtY: function (t) { return t === 1 ? "1" : "1e" + Math.round(Math.log10(t)); },
         series: [{ vals: c8.map(function (c) { return c.srm_p; }), cls: "s1" }], thresh: { v: 0.001, label: "alert below p 0.001", right: true }, marksBottom: true,
         marks: [{ x: c8.findIndex(function (c) { return c.srm_p < 0.001; }), label: "alert, paused", left: true }, { x: restartAt, label: "restarted" }], xl: function (i) { return dshort(c8[i].date); }, aria: "Traffic split p-value by day" }) +
       '<p class="cap"><b>The split broke on 5 Dec.</b> ' + esc(srm.counts[0].toLocaleString("en-US")) + " users saw the control and " + esc(srm.counts[1].toLocaleString("en-US")) + " the variant, against an even plan. The sync on " + esc(srm.raised_at) + " raised the alert; " + who(e8.paused_by) + " paused it (Mei, the product manager, was refused). The cause: " + esc(srm.resolution.split(";")[0].toLowerCase()) + ". It restarted on " + esc(e8.restarted_at.replace(" 11:00", "")) + " with the " + e8.set_aside + " affected days set aside, and the split has held since.</p></div>";
     // E-109: guardrail
     var e9 = X["E-109"], c9 = e9.checks, d9 = dec["E-109"];
     h += '<div class="figure"><div class="fh"><span class="kick">Product page · ' + e9.id + '</span><h2>' + esc(e9.name) + '</h2></div>' +
-      lineChart({ w: 520, h: 210, n: c9.length, log: true, y: [1e-3, 1], ticks: [1, 0.1, 0.01, 0.001], fmtY: function (t) { return String(t); },
+      dayChart({ w: 520, h: 210, n: c9.length, log: true, y: [1e-3, 1], ticks: [1, 0.1, 0.01, 0.001], fmtY: function (t) { return String(t); },
         series: [{ vals: c9.map(function (c) { return c.g_p; }), cls: "s2" }, { vals: c9.map(function (c) { return c.g_seq_p; }), cls: "s1" }], thresh: { v: 0.05, label: "0.05" },
         marks: [{ x: gr.day - 1, label: "stopped" }], xl: function (i) { return dshort(c9[i].date); }, aria: "Refund rate p-values by day" }) +
       '<p class="leg"><span class="k s2"></span>daily p-value, as a dashboard shows it <span class="k s1"></span>always-valid p-value</p>' +
@@ -244,7 +244,7 @@
     var e7 = X["E-107"], c7 = e7.checks, d7 = dec["E-107"], need = c7[0].need;
     var all7 = c7.map(function (c) { return c.have; });
     h += '<div class="figure"><div class="fh"><span class="kick">Search · ' + e7.id + '</span><h2>' + esc(e7.name) + '</h2></div>' +
-      lineChart({ w: 520, h: 210, n: c7.length, y: [0, 90000], ticks: [0, 30000, 60000, 90000], fmtY: function (t) { return t / 1000 + "k"; },
+      dayChart({ w: 520, h: 210, n: c7.length, y: [0, 90000], ticks: [0, 30000, 60000, 90000], fmtY: function (t) { return t / 1000 + "k"; },
         series: [{ vals: all7, cls: "s1" }], thresh: { v: need, label: "needed: " + need.toLocaleString("en-US") + " per variant" },
         marks: [{ x: c7.findIndex(function (c) { return c.date === "2026-12-16"; }), label: "day 21, planned end" }], xl: function (i) { return dshort(c7[i].date); }, aria: "Users per variant against the sample needed" }) +
       '<p class="cap"><b>Planned for 21 days, needed 26.</b> On day 21 it had ' + e7.extended.have.toLocaleString("en-US") + " of the " + need.toLocaleString("en-US") + " users per variant it needed, so the service kept it running instead of reading it. On day 25 a dashboard showed p = 0.04. On day 26 it had its users; the analysis ran on its own and found " + esc(D.verdicts[d7.verdict].toLowerCase()) + ": " + pct(d7.rel) + " with an interval from " + pct(d7.ci[0]) + " to " + pct(d7.ci[1]) + ".</p></div>";

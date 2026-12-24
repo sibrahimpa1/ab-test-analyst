@@ -1,4 +1,4 @@
-"""python -m lift demo | eval | site"""
+"""python -m lift demo | eval | site | token <user>"""
 import json
 import sys
 
@@ -39,6 +39,11 @@ def main(argv):
     if cmd == "site":
         from . import sitebuild
         print("wrote", sitebuild.build())
+        return 0
+    if cmd == "token" and len(argv) == 2:
+        from .platform.identity import new_token
+        token, h = new_token()
+        print(f"Give {argv[1]} this token once; it is not stored:\n  {token}\nAdd to LIFT_TOKENS:\n  {argv[1]}={h}")
         return 0
     print(__doc__)
     return 2

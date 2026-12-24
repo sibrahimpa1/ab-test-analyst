@@ -7,6 +7,11 @@ def phi(z):
     return 0.5 * (1 + math.erf(z / math.sqrt(2)))
 
 
+def two_sided(z):
+    """Two-sided p-value. erfc keeps its precision far into the tail, where 1 - phi(z) rounds to 0."""
+    return math.erfc(abs(z) / math.sqrt(2))
+
+
 def z_for(p):
     """Inverse normal CDF (Acklam's approximation, |error| < 1.2e-9 after one Newton step)."""
     if not 0 < p < 1:
@@ -33,6 +38,8 @@ def z_for(p):
 def srm(counts, weights):
     """Sample ratio mismatch: chi-square test of assignment counts against the planned split."""
     n = sum(counts)
+    if n == 0:
+        return {"chi2": 0.0, "p": 1.0, "expected": [0.0] * len(counts)}
     exp = [n * w / sum(weights) for w in weights]
     chi = sum((o - e) ** 2 / e for o, e in zip(counts, exp))
     df = len(counts) - 1
@@ -45,6 +52,22 @@ def chi2_sf(x, k):
     if x <= 0:
         return 1.0
     s, a = k / 2.0, x / 2.0
+    if a > s + 1:  # upper tail by continued fraction: exact where 1 - lower would round to 0
+        tiny = 1e-300
+        b = a + 1 - s
+        c, d = 1 / tiny, 1 / b
+        h = d
+        for i in range(1, 500):
+            an = -i * (i - s)
+            b += 2
+            d = an * d + b
+            d = 1 / (d if abs(d) > tiny else tiny)
+            c = b + an / c
+            c = c if abs(c) > tiny else tiny
+            h *= d * c
+            if abs(d * c - 1) < 1e-15:
+                break
+        return math.exp(-a + s * math.log(a) - math.lgamma(s)) * h
     # lower regularised gamma by series, then 1 - P
     term, total, n = 1.0 / s, 1.0 / s, 1
     while abs(term) > 1e-15 * abs(total) and n < 500:
@@ -57,11 +80,13 @@ def chi2_sf(x, k):
 
 def proportion(c_conv, c_n, t_conv, t_n, alpha=0.05):
     """Difference in conversion rate, relative lift with a delta-method interval, two-sided p."""
-    pc, pt = c_conv / c_n, t_conv / t_n
+    pc, pt = c_conv / c_n if c_n else 0.0, t_conv / t_n if t_n else 0.0
+    if not c_n or not t_n:  # nobody in one of the variants yet: nothing to compare
+        return {"control": pc, "treatment": pt, "diff": 0.0, "ci": [-1.0, 1.0], "rel": 0.0, "rel_ci": [-1.0, 1.0], "z": 0.0, "p": 1.0, "se": 0.0, "beat": 0.5}
     se = math.sqrt(pc * (1 - pc) / c_n + pt * (1 - pt) / t_n)
     diff = pt - pc
     z = diff / se if se else 0.0
-    p = 2 * (1 - phi(abs(z)))
+    p = two_sided(z)
     zc = z_for(1 - alpha / 2)
     rel = diff / pc if pc else 0.0
     se_rel = math.sqrt((pt * (1 - pt) / t_n) / pc ** 2 + (pt ** 2) * (pc * (1 - pc) / c_n) / pc ** 4) if pc else 0.0
@@ -71,6 +96,8 @@ def proportion(c_conv, c_n, t_conv, t_n, alpha=0.05):
 
 def means(c_n, c_sum, c_sq, t_n, t_sum, t_sq, alpha=0.05):
     """Welch comparison of a per-user value (revenue per visitor) from sums and sums of squares."""
+    if c_n < 2 or t_n < 2:
+        return {"control": 0.0, "treatment": 0.0, "diff": 0.0, "ci": [0.0, 0.0], "rel": 0.0, "rel_ci": [-1.0, 1.0], "p": 1.0, "z": 0.0, "se": 0.0}
     mc, mt = c_sum / c_n, t_sum / t_n
     vc = max(0.0, (c_sq - c_n * mc * mc) / (c_n - 1))
     vt = max(0.0, (t_sq - t_n * mt * mt) / (t_n - 1))
@@ -80,7 +107,7 @@ def means(c_n, c_sum, c_sq, t_n, t_sum, t_sq, alpha=0.05):
     zc = z_for(1 - alpha / 2)
     return {"control": mc, "treatment": mt, "diff": diff, "ci": [diff - zc * se, diff + zc * se], "rel": diff / mc if mc else 0.0,
             "rel_ci": [(diff - zc * se) / mc, (diff + zc * se) / mc] if mc else [0.0, 0.0],
-            "p": 2 * (1 - phi(abs(z))), "z": z, "se": se}
+            "p": two_sided(z), "z": z, "se": se}
 
 
 def sample_size(baseline, mde_rel, alpha=0.05, power=0.8, arms=2):
